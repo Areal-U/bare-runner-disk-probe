@@ -26,11 +26,11 @@ RECOVERY_STEP='Deposit and read back the original sealed pair'
 SCHEMA='bare-personal-209-private-cache-receipt-v1'
 
 
-def job_note(job, logfile, ctx, name, step, marker):
+def job_note(job, logfile, ctx, name, step, marker, *, conclusions=('success',)):
     qc.require(job['name'].split(' / ')[-1] == name and job['run_id'] == ctx['run'] and job['run_attempt'] == 1 and
                job['head_branch'] == owner.BRANCH and job['head_sha'] == ctx['producer_sha'] and
                job['status'] == 'completed' and type(job['id']) is int and job['id'] > 0, 'Foreign recovery or source job')
-    intervals=[s for s in job['steps'] if s['name']==step and s['conclusion']=='success']
+    intervals=[s for s in job['steps'] if s['name']==step and s['conclusion'] in conclusions]
     qc.require(len(intervals)==1 and intervals[0].get('completed_at'), 'Required recovery step did not succeed')
     notes=[]
     with logfile.open(encoding='utf-8-sig') as log:
@@ -68,11 +68,7 @@ def asset(rows, name, cap, inputs):
     return dict(id=row['id'],name=row['name'],bytes=row['size'],sha256=row['digest'][7:]),path
 
 
-def take(args):
-    ctx=qc.origin(args)
-    register=qc.route(qc.document(args.ticket),qc.document(args.ledger),ctx,'cipher')
-    d=args.inputs
-    check_run(qc.document(d/'run.json'),ctx)
+def read_transfer(d, ctx, stem, receipt_schema):
     worker=qc.document(d/'worker.json')
     recovery=qc.document(d/'recovery.json')
     qc.require(recovery['conclusion']=='success' and worker['id']!=recovery['id'], 'Independent recovery job did not succeed')
@@ -84,7 +80,6 @@ def take(args):
                release['url']==f'https://api.github.com/repos/{owner.REPO}/releases/{owner.RELEASE_ID}',
                'Different original private Draft')
     rows=full_assets(qc.document(d/'assets.json'),release)
-    stem=f"r209-{ctx['run']}-a1-s{ctx['ordinal']:02}-"
     ref,receipt_path=asset(rows,stem+'apk-owner-receipt.json',4096,d)
     seal_ref,seal_path=asset(rows,stem+'apk-seal.json',4096,d)
     cipher_ref,cipher_path=asset(rows,stem+'apk.age',qc.CIPHER_CAP,d)
@@ -96,17 +91,27 @@ def take(args):
     key=f"bare-personal-209-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{seal['sha']}"
     qc.require(type(cache['id']) is int and cache['id']>0 and cache==dict(id=cache['id'],key=key,ref='refs/heads/'+owner.BRANCH)
                and cache_note==f"{cache['id']} {key} {seal_ref['sha256']}", 'Original physical cache source differs')
-    expected=dict(schema=SCHEMA,origin=ctx,repository_id=owner.REPO_ID,release_id=owner.RELEASE_ID,
+    expected=dict(schema=receipt_schema,origin=ctx,repository_id=owner.REPO_ID,release_id=owner.RELEASE_ID,
                   recipient=owner.RECIPIENT,destination_commitment=owner.DESTINATION_HASH,source_cache=cache,
                   cipher=cipher_ref,seal=seal_ref)
     qc.require(qc.encode(qc.document(receipt_path))==qc.encode(expected) and qc.encode(outcome)==qc.encode(dict(
                run=ctx['run'],ordinal=ctx['ordinal'],claim=ctx['claim'],receipt_id=ref['id'],receipt_sha=ref['sha256'],
                cipher_id=cipher_ref['id'],seal_id=seal_ref['id'])), 'Recovered private receipt or attested IDs differ')
-    result=dict(schema=qc.DRAFT_SOURCE_SCHEMA,origin=ctx,destination=register['owner_destination_id'],
+    facts=dict(origin=ctx,
                 repository_id=owner.REPO_ID,release_id=owner.RELEASE_ID,job_id=recovery['id'],worker_id=worker['id'],
                 receipt_id=ref['id'],receipt_sha256=ref['sha256'],cache_id=cache['id'],cache_key=key,
                 cipher_id=cipher_ref['id'],seal_id=seal_ref['id'],seal_sha256=seal_ref['sha256'],
                 ciphertext_sha256=cipher_ref['sha256'],bytes=cipher_ref['bytes'])
+    return facts,seal,cipher_path
+
+
+def take(args):
+    ctx=qc.origin(args)
+    register=qc.route(qc.document(args.ticket),qc.document(args.ledger),ctx,'cipher')
+    check_run(qc.document(args.inputs/'run.json'),ctx)
+    stem=f"r209-{ctx['run']}-a1-s{ctx['ordinal']:02}-"
+    facts,seal,cipher_path=read_transfer(args.inputs,ctx,stem,SCHEMA)
+    result=dict(schema=qc.DRAFT_SOURCE_SCHEMA,destination=register['owner_destination_id'],**facts)
     qc.check_source(result,ctx,register,seal)
     args.out.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     qc.require(not args.out.exists() and not args.out.is_symlink(),'Choose a new private pickup directory')
