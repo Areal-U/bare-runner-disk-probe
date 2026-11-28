@@ -214,13 +214,20 @@ def make_sample(root, siso, padding):
     return file, rec
 
 
+def fresh_source_root():
+    # Siso also binds the recorded compiler command to its absolute workspace.
+    # Independent jobs need fresh directories with the same path on both VMs.
+    root = Path('/tmp') / f"bare-personal-209-relay-{bridge.env_int('GITHUB_RUN_ID')}"
+    root.mkdir(mode=0o700)
+    return root
+
+
 def candidate():
     checkpoint.require(normal.slot()==1 and os.environ['GITHUB_JOB']=='compile-probe', 'Wrong sample producer')
     # Only the diagnostic authenticator needs the worker's read credential.
     for key in ('GH_TOKEN', 'TRIAL_READ_TOKEN'):
         os.environ.pop(key, None)
-    root = Path(os.environ['RUNNER_TEMP'])/'relay-trial-work'
-    root.mkdir()
+    root = fresh_source_root()
     siso = root/'tools/siso'
     stage_siso(siso)
     sample, rec = make_sample(root,siso,PACKET+1024)
@@ -367,8 +374,7 @@ def restore():
                        manifest['identity']==os.environ['R28_PARENT_IDENTITY'], 'Wrong authenticated trial predecessor')
     for key in ('GH_TOKEN', 'TRIAL_READ_TOKEN'):
         os.environ.pop(key, None)
-    root=Path(os.environ['RUNNER_TEMP'])/'relay-trial-work'
-    root.mkdir()
+    root = fresh_source_root()
     siso=root/'tools/siso'
     stage_siso(siso)
     archive=normal.ROOT/'checkpoint.tar.zst'
