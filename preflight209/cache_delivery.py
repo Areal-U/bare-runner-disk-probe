@@ -86,6 +86,14 @@ def publish(folder, env, api, *, clock=time.time):
     require(env['CACHE_HIT'] == 'true' and env['CACHE_MATCH'] == env['CACHE_KEY'], 'Not an exact cache hit')
     raw, cipher = check_files(folder, env, ctx)
     prefix = f"r209-{ctx['run']}-a1-s{ctx['ordinal']:02}"
+    receipt_schema = RECEIPT_SCHEMA
+    if env.get('R209_RELAY_TRIAL') == 'true':
+        # The canonical production receiver only recognizes unprefixed assets
+        # and RECEIPT_SCHEMA. A guarded trial is independently readable only.
+        prefix = normal.private_stem()
+        require(prefix == f"trial-r209-{ctx['run']}-a1-s02" and ctx['ordinal'] == 2,
+                'Wrong diagnostic cache delivery namespace')
+        receipt_schema = 'bare-personal-209-diagnostic-cache-receipt-v1'
     options = dict(origin_prefix=prefix)
     size = int(env['CIPHER_BYTES'])
     initial = normal.list_private(api)
@@ -103,7 +111,7 @@ def publish(folder, env, api, *, clock=time.time):
     seen = io.BytesIO()
     api.download(seal['id'], len(raw), env['SEAL_SHA'], seen)
     require(seen.getvalue() == raw, 'Private seal bytes differ')
-    receipt = dict(schema=RECEIPT_SCHEMA, origin=ctx, repository_id=owner.REPO_ID, release_id=owner.RELEASE_ID,
+    receipt = dict(schema=receipt_schema, origin=ctx, repository_id=owner.REPO_ID, release_id=owner.RELEASE_ID,
                    recipient=owner.RECIPIENT, destination_commitment=owner.DESTINATION_HASH,
                    source_cache=dict(id=int(env['CACHE_ID']), key=env['CACHE_KEY'], ref=env['GITHUB_REF']),
                    cipher=part, seal=seal)

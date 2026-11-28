@@ -4,6 +4,8 @@ Its source tree, simulated controller stop, and restore run belong only to
 the disk-probe workflow. No trial manifest can become a build predecessor.
 """
 import argparse
+import base64
+import hashlib
 import http.client
 import io
 import json
@@ -12,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import zipfile
 from urllib.parse import parse_qs, urlsplit
@@ -228,10 +231,9 @@ def candidate():
     print(f'R209_TRIAL_SAMPLE sealed_bytes={length} sha256={rec["sha256"]} actual_siso_local=1 pending=1')
 
 
-def route():
-    checkpoint.require(normal.slot()==1 and os.environ['GITHUB_JOB']=='compile-probe', 'Wrong trial relay invocation')
-    import outcome_relay
-    real = bridge.api_json
+def partial_inventory(real):
+    # Replace only the repository-wide view at admission. Run-scoped reads, cache
+    # service and physical hosted identity always come from the live endpoint.
     old = [dict(id=1000+i,name=f'diagnostic-row-{i}',size_in_bytes=100+i,
                 expired=False,expires_at='2099-01-01T00:00:00Z') for i in range(20)]
     def recorded_count(path,*args,**kwargs):
@@ -240,16 +242,95 @@ def route():
             width,page=int(q['per_page'][0]),int(q['page'][0])
             return dict(total_count=21,artifacts=old[(page-1)*width:page*width])
         return real(path,*args,**kwargs)
+    return recorded_count
+
+
+def route():
+    checkpoint.require(normal.slot()==1 and os.environ['GITHUB_JOB']=='compile-probe', 'Wrong trial relay invocation')
+    import outcome_relay
+    real = bridge.api_json
     # Fault injection is process-local, after authentication of the hosted trial.
     # Run-scoped Artifact lookup, repository/runner checks and cache remain live.
     try:
-        bridge.api_json=recorded_count
+        bridge.api_json=partial_inventory(real)
         decision=outcome_relay.plan()
     finally:
         bridge.api_json=real
     checkpoint.require(decision['decision']=='packets', 'Recorded 21/20 did not select the alternate relay')
     bridge.output(**decision)
     print('R209_TRIAL_ROUTE recorded_total=21 recorded_visible=20 decision='+decision['decision'])
+
+
+def terminal_gate():
+    import admit
+    import owner_apk
+    checkpoint.require(normal.slot()==2 and os.environ['GITHUB_JOB']=='compile-probe',
+                       'Wrong trial terminal gate')
+    folder=Path(os.environ['RUNNER_TEMP'])/'bare-official/exchange/slot209/owner'
+    files=[folder/n for n in (owner_apk.CIPHER,'seal.json')]
+    checkpoint.require(all(p.is_file() and not p.is_symlink() for p in files), 'Missing trial sealed sample')
+    try:
+        admit.current_view(partial_inventory(bridge.api_json),os.environ,
+                           sum(p.stat().st_size for p in files)+256*1024,3,stage='terminal')
+    except storage.IncompleteArtifactInventory as exc:
+        checkpoint.require('20 distinct observed IDs' in str(exc),'Wrong terminal inventory failure')
+        bridge.output(recorded_apk_denial='true')
+        print('R209_TRIAL_TERMINAL_GATE_DENIED total=21 visible=20',flush=True)
+        raise
+    raise ValueError('Incomplete terminal inventory was unexpectedly accepted')
+
+
+def seal_trial(folder):
+    import owner_apk as apk
+    # A real resources-only APK created by aapt2 link; no code, signing identity
+    # or permission. Its manifest declares org.barebrowser.transporttrial.
+    vector=(HERE/'terminal-trial.apk.b64').read_bytes().splitlines()
+    sample=base64.b64decode(b''.join(vector),validate=True)
+    expected='5b4eceae7f2f90e41e801ac59ad08a74347e13a7d4d9c1d7035b7e2efd501f2b'
+    checkpoint.require(len(sample)==675 and hashlib.sha256(sample).hexdigest()==expected, 'Changed diagnostic APK')
+    ctx=apk.origin(argparse.Namespace(run=bridge.env_int('GITHUB_RUN_ID'),slot=normal.slot(),
+                                      claim=bridge.env_int('R28_COLLECTION_CLAIM'),
+                                      head=os.environ['GITHUB_SHA'],parent=os.environ['R28_PARENT_SHA']))
+    challenge=dict(schema='bare-personal-209-terminal-transport-trial-v1',origin=ctx,
+                   apk_sha256=expected,apk_bytes=len(sample),package='org.barebrowser.transporttrial')
+    raw=io.BytesIO()
+    with tarfile.open(fileobj=raw,mode='w',format=tarfile.USTAR_FORMAT) as bundle:
+        for name,data in [('terminal-trial.json',apk.encode(challenge)),('transport-fixture.apk',sample)]:
+            entry=tarfile.TarInfo(name)
+            entry.size=len(data)
+            bundle.addfile(entry,io.BytesIO(data))
+    folder.mkdir(mode=0o700,parents=True)
+    cipher=folder/apk.CIPHER
+    with cipher.open('xb') as dest:
+        subprocess.run(['age','-r',apk.RECIPIENT],input=raw.getvalue(),stdout=dest,check=True)
+    seal=dict(schema=apk.SCHEMA,**ctx,recipient=apk.RECIPIENT,sha=apk.sha(cipher),bytes=cipher.stat().st_size)
+    apk.check_seal(seal,ctx)
+    apk.check_cipher(cipher,seal)
+    (folder/'seal.json').write_bytes(apk.encode(seal))
+    print('R209_TRIAL_TERMINAL '+apk.encode(challenge).decode().rstrip(),flush=True)
+
+
+def delivery(created):
+    # Only the separate diagnostic receiver may read this same-run binding.
+    # Production still requires the independently registered owner ticket+ACK.
+    env=os.environ
+    checkpoint.require(normal.slot()==2 and env['GITHUB_JOB']=='deliver-cached-apk' and
+                       env['R209_RELAY_TRIAL']=='true','Wrong trial terminal receiver')
+    api=bridge.auth_api()
+    row=normal.existing(normal.list_private(api),'diagnostic-binding.json')
+    digest=row['digest'][7:] if row and row['digest'].startswith('sha256:') else None
+    checkpoint.require(row and row['id']==bridge.env_int('CLAIM') and 0<row['size']<=4096 and
+                       checkpoint.valid_hex(digest), 'Missing exact diagnostic claim')
+    data=io.BytesIO()
+    api.download(row['id'],row['size'],digest,data)
+    binding=json.loads(data.getvalue())
+    fixed=dict(run=bridge.env_int('GITHUB_RUN_ID'),ordinal=2,attempt=1,producer_sha=env['GITHUB_SHA'],
+               parent_sha=env['R28_PARENT_SHA'],purpose='checkpoint-relay-trial-only',
+               workflow=PATH,expires=created+140*60)
+    checkpoint.require(all(binding.get(k)==v for k,v in fixed.items()) and
+                       time.time()<min(binding['expires'],binding['storage_until']),
+                       'Wrong or expired diagnostic claim')
+    bridge.output(claim=row['id'],latest_start=min(binding['expires'],binding['storage_until']))
 
 
 def check_restore(root, siso, file, manifest):
@@ -292,7 +373,8 @@ def restore():
     stage_siso(siso)
     archive=normal.ROOT/'checkpoint.tar.zst'
     proof=check_restore(root,siso,archive,manifest)
-    bridge.output(kind='trial-restored',trial_manifest=mid,trial_manifest_sha=sha,
+    seal_trial(Path(os.environ['RUNNER_TEMP'])/'bare-official/exchange/slot209/owner')
+    bridge.output(kind='apk',trial_manifest=mid,trial_manifest_sha=sha,
                   trial_sha=manifest['sha256'], trial_identity=manifest['identity'])
     print(f'R209_TRIAL_RESTORED run={manifest["run"]} head={manifest["producer_sha"]} manifest={mid}'
           f' bytes={manifest["bytes"]} sha256={manifest["sha256"]} remaining={proof["remaining"]} ordinary_read_only=true')
@@ -301,26 +383,33 @@ def restore():
 def certify():
     env=os.environ
     checkpoint.require(normal.slot()==2 and env['GITHUB_JOB']=='certify' and
-                       env['WORKER']=='trial-restored' and env['PEER']=='verify-only' and env['READBACK']=='false' and
+                       env['WORKER']=='apk' and env['PEER']=='apk' and env['READBACK']=='false' and
+                       env['TRIAL_APK_GATE']=='true' and env['TRIAL_FIRST_PUT']=='skipped' and
+                       env['TRIAL_RETRY_PUT']=='skipped' and env['TRIAL_CACHE_STATUS']=='cache' and
+                       not env['TERMINAL'] and env['PRIVATE_RECEIPT'].isdecimal() and
+                       env['CIPHER_ID'].isdecimal() and '0' not in (env['CIPHER_ID'],env['PRIVATE_RECEIPT']) and
+                       env['CIPHER_ID']!=env['PRIVATE_RECEIPT'] and checkpoint.valid_hex(env['RECEIPT_SHA']) and
                        env['ADVANCED']=='false' and env['TRIAL_MANIFEST'].isdecimal() and
                        env['TRIAL_MANIFEST']==env['R28_PARENT_MANIFEST'] and
                        all(checkpoint.valid_hex(env[k]) and env[k]==env[v] for k,v in (
                            ('TRIAL_MANIFEST_SHA','R28_PARENT_MANIFEST_SHA'),
                            ('TRIAL_SHA','R28_PARENT_SHA'),('TRIAL_IDENTITY','R28_PARENT_IDENTITY'))),
                        'Second worker, peer and original certified generation did not agree')
-    bridge.output(kind='trial-restored',manifest=env['TRIAL_MANIFEST'],manifest_sha=env['TRIAL_MANIFEST_SHA'],
+    bridge.output(kind='trial-restored',artifact=env['PRIVATE_RECEIPT'],manifest=env['TRIAL_MANIFEST'],manifest_sha=env['TRIAL_MANIFEST_SHA'],
                   parent=env['TRIAL_SHA'],parent_identity=env['TRIAL_IDENTITY'])
 
 
 if __name__=='__main__':
     os.umask(0o077)
     arg=argparse.ArgumentParser(description=__doc__)
-    arg.add_argument('mode',choices=('lease','candidate','route','restore','certify'))
+    arg.add_argument('mode',choices=('lease','candidate','route','restore','certify','delivery','terminal-gate'))
     mode=arg.parse_args().mode
     created=physical_trial()
     if mode in ('lease','route','certify'):
         report_quota(f'slot{normal.slot()}-{mode}')
-    if mode=='lease':
+    if mode=='delivery':
+        delivery(created)
+    elif mode=='lease':
         lease(created)
     else:
-        {'candidate':candidate,'route':route,'restore':restore,'certify':certify}[mode]()
+        {'candidate':candidate,'route':route,'restore':restore,'certify':certify,'terminal-gate':terminal_gate}[mode]()
