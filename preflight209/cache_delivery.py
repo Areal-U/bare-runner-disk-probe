@@ -87,7 +87,8 @@ def publish(folder, env, api, *, clock=time.time):
     raw, cipher = check_files(folder, env, ctx)
     prefix = f"r209-{ctx['run']}-a1-s{ctx['ordinal']:02}"
     receipt_schema = RECEIPT_SCHEMA
-    if env.get('R209_RELAY_TRIAL') == 'true':
+    diagnostic = env.get('R209_RELAY_TRIAL') == 'true'
+    if diagnostic:
         # The canonical production receiver only recognizes unprefixed assets
         # and RECEIPT_SCHEMA. A guarded trial is independently readable only.
         prefix = normal.private_stem()
@@ -100,8 +101,10 @@ def publish(folder, env, api, *, clock=time.time):
     present = [normal.existing(initial, suffix, **options) for suffix in SUFFIXES]
     # Reserve the normal writer's original and single residue-recovery name for each missing object.
     require(len(initial['assets']) + 2 * present.count(None) <= 1000, 'Insufficient private Draft capacity')
+    latest = int(env['DELIVERY_LATEST'])
     def check_time():
-        require(clock() <= int(env['DELIVERY_LATEST']), 'Owner transfer window closed')
+        now = clock()
+        require(now < latest if diagnostic else now <= latest, 'Owner transfer window closed')
     check_time()
     with cipher.open('rb') as data:
         part = normal.put(SUFFIXES[0], data, 0, size, env['CIPHER_SHA'], **options)
@@ -125,7 +128,13 @@ def publish(folder, env, api, *, clock=time.time):
     require(all(row and row['id'] == rec['id'] and row['digest'] == 'sha256:' + rec['sha256']
                 and row['size'] == rec['bytes'] for row, rec in zip(rows, (part, seal, saved))),
             'Private objects changed during readback')
-    require(normal.visibility(api, rows, clock() + 480)[0], 'Anonymous denial not confirmed for private objects')
+    visibility_deadline = clock() + 480
+    if diagnostic:
+        visibility_deadline = min(visibility_deadline, latest)
+    require(normal.visibility(api, rows, visibility_deadline)[0], 'Anonymous denial not confirmed for private objects')
+    if diagnostic:
+        # The diagnostic binding expires at this instant, including its final readback.
+        check_time()
     return dict(run=ctx['run'], ordinal=ctx['ordinal'], claim=ctx['claim'], receipt_id=saved['id'],
                 receipt_sha=saved['sha256'], cipher_id=part['id'], seal_id=seal['id'])
 

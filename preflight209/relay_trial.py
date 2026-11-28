@@ -95,7 +95,9 @@ def lease(created):
     config = os.environ | dict(R28_STORAGE_CEILING=str(min(CEILING, ceiling)), R28_STORAGE_UNTIL=str(until))
     # Only the two small peer controls use Artifact storage in this diagnostic.
     storage.admit(by.metadata, config, 2*1024**2, 1, stage='peer')
-    storage.cache_fallback(by.metadata, config, PACKET + 2*1024**2)
+    # Public cache policy uses the scoped status-preserving client. Private Draft
+    # operations above keep their original validated owner reader.
+    storage.cache_fallback(bridge.api_json, config, PACKET + 2*1024**2)
     checkpoint.require(len(release['assets']) + 26 <= 1000, 'Insufficient private Draft trial room')
     record = normal.context() | dict(purpose='checkpoint-relay-trial-only', expires=created+140*60,
                                      workflow=PATH, storage_ceiling=min(CEILING, ceiling), storage_until=until)
