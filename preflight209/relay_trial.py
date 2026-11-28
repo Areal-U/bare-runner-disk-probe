@@ -95,7 +95,9 @@ def lease(created):
     config = os.environ | dict(R28_STORAGE_CEILING=str(min(CEILING, ceiling)), R28_STORAGE_UNTIL=str(until))
     # Only the two small peer controls use Artifact storage in this diagnostic.
     storage.admit(by.metadata, config, 2*1024**2, 1, stage='peer')
-    storage.cache_fallback(by.metadata, config, PACKET + 2*1024**2)
+    # Public cache policy uses the scoped status-preserving client. Private Draft
+    # operations above keep their original validated owner reader.
+    storage.cache_fallback(bridge.api_json, config, PACKET + 2*1024**2)
     checkpoint.require(len(release['assets']) + 26 <= 1000, 'Insufficient private Draft trial room')
     record = normal.context() | dict(purpose='checkpoint-relay-trial-only', expires=created+140*60,
                                      workflow=PATH, storage_ceiling=min(CEILING, ceiling), storage_until=until)
@@ -214,13 +216,20 @@ def make_sample(root, siso, padding):
     return file, rec
 
 
+def fresh_source_root():
+    # Siso also binds the recorded compiler command to its absolute workspace.
+    # Independent jobs need fresh directories with the same path on both VMs.
+    root = Path('/tmp') / f"bare-personal-209-relay-{bridge.env_int('GITHUB_RUN_ID')}"
+    root.mkdir(mode=0o700)
+    return root
+
+
 def candidate():
     checkpoint.require(normal.slot()==1 and os.environ['GITHUB_JOB']=='compile-probe', 'Wrong sample producer')
     # Only the diagnostic authenticator needs the worker's read credential.
     for key in ('GH_TOKEN', 'TRIAL_READ_TOKEN'):
         os.environ.pop(key, None)
-    root = Path(os.environ['RUNNER_TEMP'])/'relay-trial-work'
-    root.mkdir()
+    root = fresh_source_root()
     siso = root/'tools/siso'
     stage_siso(siso)
     sample, rec = make_sample(root,siso,PACKET+1024)
@@ -367,8 +376,7 @@ def restore():
                        manifest['identity']==os.environ['R28_PARENT_IDENTITY'], 'Wrong authenticated trial predecessor')
     for key in ('GH_TOKEN', 'TRIAL_READ_TOKEN'):
         os.environ.pop(key, None)
-    root=Path(os.environ['RUNNER_TEMP'])/'relay-trial-work'
-    root.mkdir()
+    root = fresh_source_root()
     siso=root/'tools/siso'
     stage_siso(siso)
     archive=normal.ROOT/'checkpoint.tar.zst'

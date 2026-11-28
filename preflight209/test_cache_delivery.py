@@ -74,6 +74,40 @@ class CacheDelivery(unittest.TestCase):
                 delivery.publish(self.folder, dict(self.env,SEAL_SHA=sha(raw)), self.api)
         self.assertFalse(self.api.data)
 
+    def test_trial_readback_must_finish_before_binding_expiry(self):
+        raw = delivery.owner_apk.encode(dict(self.seal, ordinal=2))
+        (self.folder/'seal.json').write_bytes(raw)
+        prefix = f'trial-r209-{self.run}-a1-s02'
+        key = f'bare-personal-209-terminal-{self.run}-1-s2-{sha(self.data)}'
+        env = dict(self.env, R209_RELAY_TRIAL='true', R28_SLOT='2', CACHE_MATCH=key,
+                   CACHE_KEY=key, SEAL_SHA=sha(raw), DELIVERY_LATEST='100')
+        self.enterContext(patch.object(delivery.normal, 'private_stem', return_value=prefix))
+        for finished in (99, 100, 101):
+            with self.subTest(finished=finished):
+                now = [98]
+                def verify(api, rows, deadline):
+                    self.assertEqual(deadline, 100)
+                    now[0] = finished
+                    return True, {}
+                self.visibility.side_effect = verify
+                if finished < 100:
+                    result = delivery.publish(self.folder, env, self.api, clock=lambda: now[0])
+                    self.assertEqual(result['receipt_id'], self.api.assets[prefix+'-apk-owner-receipt.json']['id'])
+                else:
+                    with self.assertRaisesRegex(ValueError, 'Owner transfer window closed'):
+                        delivery.publish(self.folder, env, self.api, clock=lambda: now[0])
+
+    def test_production_visibility_keeps_the_reserved_readback_tail(self):
+        now = [100]
+        def verify(api, rows, deadline):
+            self.assertEqual(deadline, 580)
+            now[0] = 101
+            return True, {}
+        self.visibility.side_effect = verify
+        result = delivery.publish(self.folder, dict(self.env, DELIVERY_LATEST='100'),
+                                  self.api, clock=lambda: now[0])
+        self.assertEqual(result['receipt_id'], self.api.assets['r209-9001-a1-s01-apk-owner-receipt.json']['id'])
+
     def test_cache_only_two_files_and_supported_types(self):
         extra = self.folder/'extra'; extra.touch()
         with self.assertRaises(ValueError): delivery.publish(self.folder,self.env,self.api)

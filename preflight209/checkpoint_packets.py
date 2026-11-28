@@ -20,6 +20,7 @@ import bridge as b
 import normal
 import owner_recovery
 import storage_admission as storage
+import cache_limit
 
 MIB = 1024**2
 PACKET_BYTES = 256*MIB
@@ -214,15 +215,14 @@ def capacity(required_bytes, pending_whole_bytes, latest_epoch, *, debt=0, lead=
     ceiling,expiry = storage.config(env)
     storage.public_host(get(BASE),env.get('RUNNER_ENVIRONMENT'))
     exclusive(get,env,latest_epoch)
-    configured = storage.integer(get(BASE+'/actions/cache/storage-limit')['max_cache_size_gb'],'service cache limit')
-    REQUIRE(configured<=10, 'Service permits cache growth beyond free capacity')
     REQUIRE(lead in (0,normal.JOB_MINUTES*60), 'Unknown storage lead')
-    cap = min(configured*1024**3,ceiling)
     # ALL public transfers, framing and ACKs must fit the authenticated transfer allowance.
     count = math.ceil(pending_whole_bytes/PACKET_BYTES)
     REQUIRE(pending_whole_bytes+count*2*MIB<=ceiling, 'Full relay exceeds ticket byte ceiling')
     rows,usage = snapshot(latest_epoch)
     exclusive(get,env,latest_epoch)
+    configured = cache_limit.service_limit(get,env,deadline=latest_epoch)
+    cap = min(configured*1024**3,ceiling)
     until(latest_epoch)
     # The finite owner Artifact policy bounds operations through independent readback.
     # Cache free capacity is separately service-enforced, including after interruption.
