@@ -343,12 +343,6 @@ def cache_fallback(get, env, encrypted):
     require(type(encrypted) is int and 0 < encrypted <= 451*MIB, "Invalid sealed APK cache size")
     public_host(get(BASE), env.get("RUNNER_ENVIRONMENT"))
     check_active_runs(get, env)
-    limit_gib = integer(get(BASE+"/actions/cache/storage-limit")["max_cache_size_gb"], "service cache limit")
-    # A concurrent writer can arrive after inventory. A service-enforced free
-    # ceiling prevents a bill even in that race, without changing account policy.
-    require(limit_gib <= 10, "The live cache service limit permits paid capacity")
-    ceiling = limit_gib * 1024**3
-
     def inventory():
         # This build's five old generations occupy almost all of the free
         # allocation. An unknown or changing inventory cannot justify eviction.
@@ -369,6 +363,15 @@ def cache_fallback(get, env, encrypted):
     rows = inventory()
     usage = get(BASE + "/actions/cache/usage")["active_caches_size_in_bytes"]
     require(type(usage) is int and usage >= 0 and rows == inventory(), "Cache inventory is still settling")
+    if env.get("BARE_GENERATION") == "2.0.9":
+        from cache_limit import service_limit
+        limit_gib = service_limit(get, env)
+    else:
+        limit_gib = integer(get(BASE+"/actions/cache/storage-limit")["max_cache_size_gb"], "service cache limit")
+        require(limit_gib <= 10, "The live cache service limit permits paid capacity")
+    # A concurrent writer can arrive after inventory. A service-enforced free
+    # ceiling prevents a bill even in that race, without changing account policy.
+    ceiling = limit_gib * 1024**3
     occupied = max(usage, sum(row[0] for row in rows.values()))
     peak = occupied + encrypted + 2*MIB + CACHE_FLOOR
     print("R28_APK_CACHE_ADMISSION "+json.dumps(dict(occupied=occupied, ceiling=ceiling, encrypted=encrypted,
