@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 from checkpoint209 import require
 import unpublished_cold
+import preserved_cold
 
 RUN = 45996971462
 HEAD = 'a17316eecfdc92f77db46e5f48604e65ad41508c'
@@ -39,7 +40,7 @@ def parse_selector(raw):
     value = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(value, dict), 'Recovery selector must be an object')
     if 'kind' in value:
-        require(type(value.get('origin_run')) is int and value in (SELECTOR, unpublished_cold.SELECTOR),
+        require(type(value.get('origin_run')) is int and value in (SELECTOR, unpublished_cold.SELECTOR, preserved_cold.SELECTOR),
                 'Wrong cold recovery selector or origin')
     else:
         require(set(value) == {'origin_run', 'ordinal', 'manifest_id', 'manifest_sha'}

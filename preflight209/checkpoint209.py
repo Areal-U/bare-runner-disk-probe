@@ -2,7 +2,7 @@
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import stat
 import subprocess
@@ -80,13 +80,13 @@ def check_archive(archive, record):
         try:
             with tarfile.open(fileobj=z.stdout, mode='r|') as tar:
                 for m in tar:
-                    p = PurePosixPath(m.name)
-                    require(p.parts[:2] == ('out','Bare') and p.as_posix() == m.name
-                            and '..' not in p.parts and '\\' not in m.name and len(m.name) < 4096
-                            and not any(ord(c) < 32 for c in m.name) and m.name not in known
-                            and len(known) < MAX_ENTRIES + 64 and m.mode & 0o7000 == 0
-                            and (m.name == 'out/Bare' or known.get(str(p.parent)) == 'dir'),
-                            'Unsafe, duplicated or unordered checkpoint member')
+                    p = retained209.member_path(m.name, m.mode)
+                    if m.name in known:
+                        retained209.reject_member(m.name, m.mode, "duplicate member")
+                    if len(known) >= MAX_ENTRIES + 64:
+                        retained209.reject_member(m.name, m.mode, "member limit")
+                    if m.name != 'out/Bare' and known.get(str(p.parent)) != 'dir':
+                        retained209.reject_member(m.name, m.mode, "parent directory missing or out of order")
                     total += m.size
                     require(total <= UNPACKED and not m.sparse, 'Oversized or sparse checkpoint')
                     if m.isdir():
