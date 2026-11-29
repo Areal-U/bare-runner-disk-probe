@@ -9,6 +9,7 @@ import checkpoint209 as checkpoint
 import input_state
 import relay_trial as fixture
 import segment
+import webp_cache_trial
 
 
 def stage_inputs(siso):
@@ -38,6 +39,7 @@ def close(siso):
     command = stage_inputs(siso)
     out, state, work = segment.OUT, segment.STATE, segment.WORK
     state.mkdir(parents=True)
+    webp_cache_trial.produce(out)
     (out/'build.ninja').write_text(fixture.NINJA)
     shutil.copyfile('/exchange/args.gn', out/'args.gn')
     (state/'git-heads.json').write_bytes(checkpoint.encode(segment.adjust_git_inputs()))
@@ -79,6 +81,7 @@ def restore(siso, archive, manifest):
     receipt = work/'parent.json'
     receipt.write_bytes(checkpoint.encode(manifest))
     segment.prepare(receipt, command=command)
+    webp_cache_trial.verify(segment.OUT)
     before = json.loads((work/'before.json').read_bytes())
     proof = json.loads((segment.STATE/'proof.json').read_bytes())
     checkpoint.require(len(before) == proof['remaining'] == 1 and before[0][0] == [fixture.TARGET]
