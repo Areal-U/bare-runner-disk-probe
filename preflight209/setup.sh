@@ -113,6 +113,7 @@ sdk=third_party/android_sdk/public/build-tools/37.0.0
 [[ -x $sdk/aapt2 && -x $sdk/apksigner && -x third_party/jdk/current/bin/java ]]
 git apply --index /exchange/patches/*.patch
 python3 -I /exchange/r209/upstream.py label --chromium-src "$PWD"
+python3 -I /exchange/r209/webp_cache_key.py "$PWD"
 install -D -m 0644 /exchange/ublock_origin.crx chrome/browser/resources/bare/ublock_origin.crx
 [[ ! -e out/Bare ]]
 df -B1 /work
