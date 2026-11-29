@@ -425,6 +425,13 @@ def acquire():
     print(f"input={m['key']} bytes={m['bytes']} sha256={m['sha256']}")
 
 
+def check_209_archive(file, record):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "preflight209"))
+    from checkpoint209 import check_archive
+    return check_archive(file, record)
+
+
 def seal(file,identity,proof_sha):
     rec=info()
     b.require(file.resolve()==file and file.is_file() and not file.is_symlink() and
@@ -432,13 +439,19 @@ def seal(file,identity,proof_sha):
               "Unsafe checkpoint candidate")
     plain_hash=b.digest(file)
     b.require(plain_hash!=rec["parent_sha"],"Exact parent replay")
+    evidence={**context(), "status":"candidate", "bytes":file.stat().st_size, "sha256":plain_hash,
+              "identity":identity, "proof_sha":proof_sha}
+    if R209:
+        started = time.monotonic()
+        check_209_archive(file, evidence)
+        print(f'R209_PRODUCER_ARCHIVE_VERIFIED bytes={evidence["bytes"]} sha256={plain_hash} '
+              f'seconds={time.monotonic()-started:.3f}', flush=True)
     sealed=ROOT/"checkpoint.cms"
     b.disk("before-checkpoint-encryption",file.stat().st_size+160*1024**2)
     frames.seal(ROOT/"writer.pem",file,sealed,plain_hash)
     b.require(0<sealed.stat().st_size<=file.stat().st_size+16*1024**2,"Unbounded ciphertext")
-    evidence={**context(),"status":"candidate","bytes":file.stat().st_size,"sha256":plain_hash,"identity":identity,
-              "proof_sha":proof_sha,"sealed_bytes":sealed.stat().st_size,"sealed_sha":b.digest(sealed),
-              "recipient_fpr":b.fingerprint(ROOT/"writer.pem")}
+    evidence.update(sealed_bytes=sealed.stat().st_size, sealed_sha=b.digest(sealed),
+                    recipient_fpr=b.fingerprint(ROOT/"writer.pem"))
     wrapper = rec["owner_recovery"]
     owner_recovery.checked(wrapper,context(),os.environ["R28_OWNER_RECIPIENT"],b.env_int("R28_COLLECTION_CLAIM"),
                            evidence["recipient_fpr"])
@@ -660,11 +673,7 @@ def publish():
     frames.receive(file,plain,r["bytes"],r["sha256"])
     b.require(plain.stat().st_size==r["bytes"] and b.digest(plain)==r["sha256"],"Checkpoint content changed")
     if R209:
-        sys_path = Path(__file__).resolve().parents[2] / "preflight209"
-        import sys
-        sys.path.insert(0, str(sys_path))
-        from checkpoint209 import check_archive
-        proof = check_archive(plain, r)
+        proof = check_209_archive(plain, r)
     else:
         verify_payload(plain,r,require_current=True)
     if R209:

@@ -63,6 +63,7 @@ env:
   R28_PARENT_RUN: ${{ inputs.origin }}
   R28_PARENT_MANIFEST: ${{ inputs.manifest }}
   R28_PARENT_MANIFEST_SHA: ${{ inputs.manifest_sha }}
+  R209_NORMAL_CHECKPOINT_ROUTE: ${{ inputs.relay_trial && github.event.inputs.normal_checkpoint_route == 'true' }}
   R209_GENESIS: ${{ inputs.genesis }}
   R28_OWNER_RECIPIENT: age1t69raxytlqula36e8w0tm6p3ezt49ztwnrtz8k57h6mvpwfguy7sjmr4yx
   R28_PARENT_READBACK_ONLY: 'false'
@@ -225,6 +226,15 @@ jobs:
       timeout-minutes: 80
       if: ${{ !inputs.relay_trial }}
       run: bash preflight209/setup.sh
+    - name: Prepare the normal segment paths on this fresh checkpoint-trial VM
+      if: ${{ inputs.relay_trial && github.event.inputs.normal_checkpoint_route == 'true' }}
+      run: |
+        set -euo pipefail
+        for dir in /work/chromium/src /home/builder/depot_tools /exchange; do
+          [[ ! -e "$dir" && ! -L "$dir" ]]
+          sudo -n install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "$dir"
+        done
+        mkdir -m 0700 /exchange/slot209
     - name: Prepare public-key encryption for the diagnostic terminal
       if: ${{ inputs.relay_trial && inputs.ordinal == '2' }}
       timeout-minutes: 3
@@ -369,7 +379,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         R28_RELAY_BYTE_CEILING: ${{ vars.R28_RELAY_BYTE_CEILING }}
       run: |
-        if [[ "$R209_RELAY_TRIAL" == true && "$R28_SLOT" == 1 ]]; then
+        if [[ "$R209_RELAY_TRIAL" == true && "$R28_SLOT" == 1 && "$R209_NORMAL_CHECKPOINT_ROUTE" != true ]]; then
           python3 preflight209/relay_trial.py route
         else
           python3 preflight28/bridge/outcome_relay.py plan

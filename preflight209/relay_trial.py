@@ -146,8 +146,8 @@ def stage_siso(dest):
     dest.chmod(0o755)
 
 
-def sources(root):
-    roots = {name:root/name for name in ('src','depot_tools')}
+def sources(root=None):
+    roots = input_state.checkpoint.ROOTS if root is None else {name:root/name for name in ('src','depot_tools')}
     for category, name in sorted(input_state.REQUIRED):
         path = roots[category]/name
         if name == '.':
@@ -232,10 +232,18 @@ def candidate():
     root = fresh_source_root()
     siso = root/'tools/siso'
     stage_siso(siso)
-    sample, rec = make_sample(root,siso,PACKET+1024)
+    ordinary = os.environ.get('R209_NORMAL_CHECKPOINT_ROUTE') == 'true'
+    if ordinary:
+        import segment_cycle_trial
+        sample, rec = segment_cycle_trial.close(siso)
+    else:
+        sample, rec = make_sample(root,siso,PACKET+1024)
     normal.seal(sample,rec['identity'],rec['proof_sha'])
     length = (normal.ROOT/'checkpoint.cms').stat().st_size
-    checkpoint.require(PACKET < length < PACKET+16*1024**2, 'Trial must contain two production-size packets')
+    if ordinary:
+        checkpoint.require(0 < length < PACKET, 'Expected a small sealed ordinary checkpoint')
+    else:
+        checkpoint.require(PACKET < length < PACKET+16*1024**2, 'Trial must contain two production-size packets')
     bridge.output(kind='checkpoint', next_has_headroom='true')
     print(f'R209_TRIAL_SAMPLE sealed_bytes={length} sha256={rec["sha256"]} actual_siso_local=1 pending=1')
 
@@ -380,7 +388,11 @@ def restore():
     siso=root/'tools/siso'
     stage_siso(siso)
     archive=normal.ROOT/'checkpoint.tar.zst'
-    proof=check_restore(root,siso,archive,manifest)
+    if os.environ.get('R209_NORMAL_CHECKPOINT_ROUTE') == 'true':
+        import segment_cycle_trial
+        proof=segment_cycle_trial.restore(siso,archive,manifest)
+    else:
+        proof=check_restore(root,siso,archive,manifest)
     seal_trial(Path(os.environ['RUNNER_TEMP'])/'bare-official/exchange/slot209/owner')
     bridge.output(kind='apk',trial_manifest=mid,trial_manifest_sha=sha,
                   trial_sha=manifest['sha256'], trial_identity=manifest['identity'])

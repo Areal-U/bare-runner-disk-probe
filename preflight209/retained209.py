@@ -33,6 +33,23 @@ def digest_stream(source):
     return result.hexdigest()
 
 
+def reject_member(name, mode, reason):
+    # Public job logs identify the failing path without printing untrusted names.
+    path_id = hashlib.sha256(os.fsencode(name)).hexdigest()
+    raise ValueError(f"Rejected checkpoint member: {reason}, mode={mode & 0o7777:04o}, path_sha256={path_id}")
+
+
+def member_path(name, mode):
+    path = PurePosixPath(name)
+    if path.parts[:2] != ("out", "Bare") or path.as_posix() != name or ".." in path.parts:
+        reject_member(name, mode, "noncanonical path or wrong root")
+    if len(name) >= 4096 or "\\" in name or any(ord(c) < 32 for c in name):
+        reject_member(name, mode, "invalid character or path length")
+    if mode & 0o7000:
+        reject_member(name, mode, "special permission bits")
+    return path
+
+
 def add(rows, member, mode, kind, size, value):
     """Called once per validated tar member with its uncompressed file SHA or link text."""
     require(member == PREFIX or member.startswith(PREFIX + "/"), "Wrong output root")
@@ -44,11 +61,23 @@ def add(rows, member, mode, kind, size, value):
     rows[name] = [kind, mode & 0o7777, size if kind == "file" else 0, value]
 
 
-def source_rows(out):
-    rows = {}
-
+def source_members(out):
+    """Enumerate the cold tree or quiescent output without following links."""
     def visit(path, name):
         s = path.lstat()
+        member_path(name, s.st_mode)
+        yield path, name, s
+        if stat.S_ISDIR(s.st_mode):
+            for child in path.iterdir():
+                if child != out / PROOF:
+                    yield from visit(child, name + "/" + child.name)
+
+    return visit(out, PREFIX)
+
+
+def source_rows(out):
+    rows = {}
+    for path, name, s in source_members(out):
         if stat.S_ISREG(s.st_mode):
             with path.open("rb") as f:
                 value = digest_stream(f)
@@ -56,17 +85,13 @@ def source_rows(out):
             kind = "file"
         elif stat.S_ISLNK(s.st_mode):
             value, size, kind = os.readlink(path), 0, "link"
+            if name != PREFIX + "/devil_util_host" or value != "clang_x64/devil_util_bin":
+                reject_member(name, s.st_mode, "unrecognized symbolic link")
         elif stat.S_ISDIR(s.st_mode):
             value, size, kind = None, 0, "dir"
         else:
-            raise ValueError("Unsupported checkpoint output: " + name)
+            reject_member(name, s.st_mode, "unsupported file type")
         add(rows, name, s.st_mode, kind, size, value)
-        if kind == "dir":
-            for child in path.iterdir():
-                if child != out / PROOF:
-                    visit(child, name + "/" + child.name)
-
-    visit(out, PREFIX)
     return rows
 
 

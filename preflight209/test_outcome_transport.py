@@ -138,6 +138,19 @@ class OutcomeTransport(unittest.TestCase):
         normal.seal(archive, record['identity'], record['proof_sha'])
         return archive, sender, owner_id, draft
 
+    def test_seal_cli_rejects_changed_archive_before_encryption(self):
+        fixture = test_checkpoint209.Checkpoint('test_real_tar')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        (fixture.out/'a.o').write_bytes(b'changed after proof')
+        archive, record = fixture.archive()
+        (self.normal/'input.json').write_text(json.dumps(normal.context()))
+        with self.assertRaises(subprocess.CalledProcessError) as rejected:
+            self.command('seal', str(archive), '--identity', record['identity'], '--proof-sha', record['proof_sha'])
+        self.assertIn(b'Retained tree differs', rejected.exception.stderr)
+        self.assertFalse((self.normal/'checkpoint.cms').exists())
+        self.assertFalse((self.normal/'outcome.json').exists())
+
     @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'), 'requires age and age-keygen')
     def test_candidate_published_and_recovered_from_same_cms(self):
         archive, sender, owner_id, draft = self.make_candidate()

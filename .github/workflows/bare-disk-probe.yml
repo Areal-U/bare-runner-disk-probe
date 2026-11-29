@@ -7,6 +7,10 @@ on:
         description: Verify the two-packet private checkpoint relay, without building Chromium
         type: boolean
         default: false
+      normal_checkpoint_route:
+        description: In a checkpoint trial, use ordinary packing, live route selection and ordinary restore
+        type: boolean
+        default: false
       expected_head:
         description: Exact reviewed production HEAD for a relay trial
         type: string

@@ -22,9 +22,9 @@ STATE = OUT / '.r209'
 WORK = Path('/exchange/slot209')
 
 
-def plan():
+def plan(command=('autoninja',)):
     return sorted([list(outputs), action] for outputs, action in
-                  graph.run(OUT, ['autoninja'], ['chrome_public_apk'], dry=True, timeout_seconds=900).items())
+                  graph.run(OUT, command, ['chrome_public_apk'], dry=True, timeout_seconds=900).items())
 
 
 def adjust_git_inputs():
@@ -44,7 +44,7 @@ def adjust_git_inputs():
     return heads
 
 
-def prepare(record_path):
+def prepare(record_path, *, command=('autoninja',)):
     require(Path.cwd() == SRC and not OUT.exists(), 'Source root or fresh output differs')
     heads = adjust_git_inputs()
     if record_path:
@@ -68,10 +68,13 @@ def prepare(record_path):
         OUT.mkdir(parents=True)
         shutil.copyfile('/exchange/args.gn', OUT/'args.gn')
         subprocess.run(['gn','gen','out/Bare'], check=True)
+        # Catch names and permissions inherited at GN generation before spending a compile interval.
+        initial_entries = sum(1 for _ in retained209.source_members(OUT))
+        print('R209_COLD_PATHS_AND_MODES_VERIFIED entries=' + str(initial_entries), flush=True)
         STATE.mkdir()
         (STATE/'git-heads.json').write_bytes(encode(heads))
         print('cold_source_snapshot', input_state.record(STATE/'inputs.gz'), flush=True)
-    before = plan()
+    before = plan(command)
     require(before, 'APK already present or no scheduled real target')
     if record_path:
         require(encode(before) == (STATE/'frontier.json').read_bytes(), 'Fresh runner APK plan differs from accepted parent')
@@ -92,7 +95,7 @@ def discard_runtime_log_links():
             path.unlink()
 
 
-def close():
+def close(*, command=('autoninja',)):
     # Caller stopped the sole container with this volume, observed it offline,
     # and restarted its idle command before this call.
     trial = json.loads((WORK/'trial.json').read_text())
@@ -107,7 +110,7 @@ def close():
     (WORK/'trial.json').write_bytes(encode(trial))
     discard_runtime_log_links()
     before = json.loads((WORK/'before.json').read_bytes())
-    after = plan()
+    after = plan(command)
     print('R209_TARGET_FRONTIER before=%d after=%d' % (len(before),len(after)), flush=True)
     require(graph.fixed_graph(OUT) == (WORK/'graph').read_text(), 'Actual target changed GN graph')
     old = {tuple(k): v for k,v in before}

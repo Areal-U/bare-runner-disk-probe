@@ -87,6 +87,30 @@ class Checkpoint(unittest.TestCase):
         with self.assertRaises(ValueError):
             cp.check_archive(*self.archive())
 
+    def test_original_generation_rejects_unrepresentable_inputs_before_transfer(self):
+        for name, directory, reason in [
+                ('scratch-dir', True, 'special permission bits'),
+                ('bad\\name', False, 'invalid character or path length'),
+                ('bad\nname', False, 'invalid character or path length')]:
+            with self.subTest(name=name):
+                p = self.out / name
+                if directory:
+                    p.mkdir()
+                    p.chmod(0o1750)
+                else:
+                    p.write_bytes(b'ordinary')
+                with self.assertRaisesRegex(ValueError, reason) as producer:
+                    retained209.source_rows(self.out)
+                with self.assertRaisesRegex(ValueError, reason) as receiver:
+                    cp.check_archive(*self.archive())
+                self.assertEqual(str(producer.exception), str(receiver.exception))
+                self.assertIn('path_sha256=', str(producer.exception))
+                self.assertNotIn(name, str(producer.exception))
+                if directory:
+                    p.rmdir()
+                else:
+                    p.unlink()
+
     def test_bad_source_inventory(self):
         (self.out/'.r209/inputs.gz').write_bytes(b'bad gzip')
         with self.assertRaises((ValueError,OSError)):

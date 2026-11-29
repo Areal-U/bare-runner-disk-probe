@@ -1,0 +1,184 @@
+{
+  "run": {
+    "id": 46174169378,
+    "run_attempt": 1,
+    "head_sha": "71f6e5c973f5b8450d87a65f747cb8bb016b8b74",
+    "head_branch": "bare-coexist-v2.0.9",
+    "path": ".github/workflows/bare-checkpoint-transfer.yml",
+    "event": "workflow_dispatch",
+    "created_at": "2026-11-28T18:07:57Z",
+    "updated_at": "2026-11-28T21:07:47Z",
+    "status": "completed",
+    "conclusion": "failure"
+  },
+  "tree": "6b86e6cd8fb782ca163983c7b0eb82a190da88f7",
+  "jobs": [
+    {
+      "id": 141069011963,
+      "name": "Verify new generation and bind owner registration",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141069137990,
+      "name": "slot01 / Check owner lease, retention and free storage before interval",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141069237878,
+      "name": "slot01 / Receive private checkpoint slot 1",
+      "conclusion": "failure",
+      "failed_steps": [
+        [
+          14,
+          "Receive bounded ciphertext and independently verify fixed private publication"
+        ]
+      ]
+    },
+    {
+      "id": 141069237881,
+      "name": "slot01 / Compile APK slot 1",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141117150249,
+      "name": "slot01 / Recover original owner ciphertext from exact cache",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118256788,
+      "name": "slot01 / Certify exact private result",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118257687,
+      "name": "slot02",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118258121,
+      "name": "slot04",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118258425,
+      "name": "slot03",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118258881,
+      "name": "slot06",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118258900,
+      "name": "slot05",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118259501,
+      "name": "Check terminal certificate",
+      "conclusion": "failure",
+      "failed_steps": [
+        [
+          2,
+          "Require one recovered encrypted terminal and no failed slot"
+        ]
+      ]
+    },
+    {
+      "id": 141118259522,
+      "name": "slot07",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118259878,
+      "name": "slot10",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118259970,
+      "name": "slot09",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118260246,
+      "name": "slot08",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118260380,
+      "name": "slot11",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141118260710,
+      "name": "slot12",
+      "conclusion": "skipped",
+      "failed_steps": []
+    }
+  ],
+  "rescue": {
+    "id": 46212648239,
+    "run_attempt": 1,
+    "head_sha": "9d463f7d8557c22d68ec2ed25380edcf0afb5317",
+    "head_branch": "bare-209-zip-preserve-15281023155",
+    "path": ".github/workflows/bare-disk-probe.yml",
+    "event": "workflow_dispatch",
+    "created_at": "2026-11-29T01:45:35Z",
+    "updated_at": "2026-11-29T01:47:54Z",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  "rescue_jobs": [
+    {
+      "id": 141189577737,
+      "name": "preserve",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141189887509,
+      "name": "readback",
+      "conclusion": "success",
+      "failed_steps": []
+    }
+  ],
+  "artifacts": [
+    {
+      "id": 15281023155,
+      "name": "r209-46174169378-a1-s01-outcome",
+      "size_in_bytes": 1259403865,
+      "digest": "sha256:e937ac0714259077bad29524ebee68f76fa8d5161e63860137e7402dcffcde9f",
+      "expires_at": "2026-11-29T21:03:25Z"
+    },
+    {
+      "id": 15275445528,
+      "name": "r209-46174169378-a1-s01-descriptor",
+      "size_in_bytes": 10196,
+      "digest": "sha256:5adf3824b3de99e347adcca436b1961c232589ad4a561a2c501ae9ed92183fd7",
+      "expires_at": "2026-11-29T18:13:07Z"
+    },
+    {
+      "id": 15275042930,
+      "name": "r209-46174169378-a1-s01-key",
+      "size_in_bytes": 2285,
+      "digest": "sha256:3a6285b83b7354bbad94849b9aa06c6f4dc62d020d244716738ccadc1575f760",
+      "expires_at": "2026-11-29T18:12:18Z"
+    }
+  ]
+}
