@@ -14,7 +14,8 @@ from urllib.request import urlopen
 import retained209
 import webp_cache_key as key
 
-LIBWEBP = '68dd1c3040d500f56fe7ffb754b1813fb64b5887'
+LIBWEBP = ('webmproject/libwebp', '68dd1c3040d500f56fe7ffb754b1813fb64b5887', '417b4b67236ffb1982ed36d229a5053be7492e10')
+LIBPNG = ('pnggroup/libpng', 'ea127968204cc5d10f3fc9250c306b9e8cbd9b80', '0724283e7caef7e9f1ce75d51f41bf7ef99280f4')
 VERSION = b'1.6.0\nlibsharpyuv: 0.4.2\n'
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGPgNYwwTmYEAAQKAS5ATt9CAAAAAElFTkSuQmCC')
 WEBP_SHA = '773be4fa824ed54d16b6c9ac1c7c6b6431f1458f4d3938ffe5df86c31961cf24'
@@ -85,6 +86,19 @@ def exercise(source_bytes, binary, out, scratch):
     print('R209_WEBP_GENERATOR old_rejected=1 cold=1 warm_hit=1 equal_webp=1', flush=True)
 
 
+def checkout(scratch, origin, commit, tree):
+    repo = scratch / origin.split('/')[1]
+    subprocess.run(['git', 'init', '--quiet', str(repo)], check=True)
+    git = ['git', '-C', str(repo)]
+    subprocess.run([*git, 'fetch', '--quiet', '--depth=1', '--no-tags',
+                    'https://github.com/' + origin + '.git', commit], check=True, timeout=100)
+    subprocess.run([*git, 'checkout', '--quiet', '--detach', commit], check=True)
+    actual = subprocess.check_output([*git, 'rev-parse', 'HEAD', 'HEAD^{tree}'], text=True).splitlines()
+    if actual != [commit, tree]:
+        raise ValueError('Unexpected pinned WebP trial source tree')
+    return repo
+
+
 def produce(out):
     lock = json.loads(Path(__file__).with_name('upstream-lock.json').read_bytes())
     url = 'https://raw.githubusercontent.com/chromium/chromium/' + lock['chromium_commit'] + '/' + key.GENERATOR
@@ -94,12 +108,13 @@ def produce(out):
             source = stream.read(1024 * 1024)
         if hashlib.sha256(source).hexdigest() != key.ORIGINAL:
             raise ValueError('Unexpected pinned Chromium WebP trial source')
-        repo = scratch / 'libwebp'
-        subprocess.run(['git', 'init', '--quiet', str(repo)], check=True)
-        subprocess.run(['git', '-C', str(repo), 'fetch', '--quiet', '--depth=1', '--no-tags',
-                        'https://github.com/webmproject/libwebp.git', LIBWEBP], check=True, timeout=100)
-        subprocess.run(['git', '-C', str(repo), 'checkout', '--quiet', '--detach', LIBWEBP], check=True)
-        subprocess.run(['make', '--silent', '-C', str(repo), '-f', 'makefile.unix', '-j2',
-                        'EXTRA_FLAGS=-DWEBP_HAVE_PNG', 'CWEBP_LIBS=-lpng -lz', 'examples/cwebp'],
+        # The hosted image provides zlib development files, but only the libpng runtime.
+        # Link the fixed PNG reader statically without modifying system packages.
+        png = checkout(scratch, *LIBPNG)
+        subprocess.run(['make', '--silent', '-C', str(png), '-f', 'scripts/makefile.linux', '-j2', 'libpng.a'],
                        check=True, timeout=180, stdout=subprocess.DEVNULL)
-        exercise(source, repo / 'examples/cwebp', out, scratch)
+        webp = checkout(scratch, *LIBWEBP)
+        subprocess.run(['make', '--silent', '-C', str(webp), '-f', 'makefile.unix', '-j2',
+                        'EXTRA_FLAGS=-DWEBP_HAVE_PNG -I' + str(png), 'CWEBP_LIBS=' + str(png/'libpng.a') + ' -lz',
+                        'examples/cwebp'], check=True, timeout=180, stdout=subprocess.DEVNULL)
+        exercise(source, webp / 'examples/cwebp', out, scratch)
