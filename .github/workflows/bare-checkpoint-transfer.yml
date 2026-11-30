@@ -136,13 +136,18 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 preflight209/private_restore_trial.py fetch
-    - name: Restore the six pinned public Ubuntu packages
+    - name: Issue finite Ubuntu reads to this trial recipient
       timeout-minutes: 4
       env:
         GH_TOKEN: ${{ github.token }}
-      run: python3 -I preflight209/read_six_pack.py
+      run: python3 -I preflight209/apt_input_lease.py trial-issue
+    - name: Open the recipient-bound input and receive both Ubuntu archives
+      timeout-minutes: 10
+      run: python3 -I preflight209/apt_input_lease.py trial-receive
     - name: Prepare pinned Chromium, official patches, tools and Personal resources
       timeout-minutes: 60
+      env:
+        R209_APT_SCOPED: 'true'
       run: bash preflight209/setup.sh
     - name: Compare all restored inputs and plan the normal APK target
       run: bash preflight209/worker.sh --verify-source-restore
