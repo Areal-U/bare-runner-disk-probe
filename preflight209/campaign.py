@@ -8,12 +8,15 @@ import sys
 import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'preflight28/bridge'))
 import normal as n
+import private_receipt
 from checkpoint209 import digest, require, valid_hex
 from precompile_cold import parse_selector
 
 def start():
     genesis = digest(Path(__file__).with_name('upstream-lock.json'))
-    require(os.environ['GITHUB_REF'] == 'refs/heads/bare-coexist-v2.0.9' and
+    mode = os.environ.get('R209_MODE', 'build-apk')
+    trial = mode == 'verify-checkpoint'
+    require(mode in private_receipt.REFS and os.environ['GITHUB_REF'] == private_receipt.REFS[mode] and
             os.environ['GITHUB_RUN_ATTEMPT'] == '1' and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
             and os.environ['GITHUB_REPOSITORY'] == n.b.REPO and os.environ['GITHUB_ACTOR'] == 'Areal-U',
             'Wrong campaign context')
@@ -21,30 +24,41 @@ def start():
     raw = os.environ.get('R209_RESUME','')
     first = dict(ordinal=1, parent=genesis, parent_identity=genesis, origin='', manifest='', manifest_sha='')
     v = parse_selector(raw)
+    require(not trial or v == private_receipt.SELECTOR, 'Verification requires the exact retained parent')
     if v and 'kind' not in v:
         i = v['ordinal']
         os.environ.update(R28_PARENT_RUN=str(v['origin_run']), R28_SLOT=str(i+1))
-        origin = n.parent_read_run()
-        m = n.get_manifest(v['manifest_id'],v['manifest_sha'],i,run_id=origin)
-        require(m.get('next_has_headroom') is True, 'Retained predecessor requires a new working-set decision')
-        api = n.b.auth_api()
-        assets = n.list_private(api)['assets']
-        pattern = re.compile(r'r209-'+str(origin)+r'-a1-s([0-9]{2})-manifest\.json(?:-retry1)?')
-        require(not any(int(mt[1])>i for row in assets if (mt:=pattern.fullmatch(row['name']))),
-                'A newer durable generation already exists')
-        h = hashlib.sha256()
-        class Sink:
-            def write(self, block):
-                h.update(block)
-        for item in m['parts']:
-            api.download(item['id'],item['bytes'],item['sha256'],Sink())
-        ids = {v['manifest_id'], *(item['id'] for item in m['parts'])}
-        rows = [a for a in assets if a['id'] in ids]
-        require(len(rows)==len(ids) and h.hexdigest() == m['sha256'] and
-                n.visibility(api, rows, time.time()+600)[0], 'Private predecessor readback incomplete')
+        origin = n.parent_read_run(v)
+        if v == private_receipt.SELECTOR:
+            m = private_receipt.accept(n.b.auth_api(), v, os.environ.get('R209_CHECKPOINT_RECEIPT', ''))
+        else:
+            m = verify_regular_parent(v, i, origin)
         first.update(ordinal=i+1, origin=origin, parent=m['sha256'], parent_identity=m['identity'],
                      manifest=v['manifest_id'],manifest_sha=v['manifest_sha'])
     n.b.output(genesis=genesis, **first)
+
+
+def verify_regular_parent(selector, ordinal, origin):
+    m = n.get_manifest(selector['manifest_id'], selector['manifest_sha'], ordinal, run_id=origin)
+    require(m.get('next_has_headroom') is True, 'Retained predecessor requires a new working-set decision')
+    api = n.b.auth_api()
+    assets = n.list_private(api)['assets']
+    pattern = re.compile(r'r209-'+str(origin)+r'-a1-s([0-9]{2})-manifest\.json(?:-retry1)?')
+    require(not any(int(mt[1]) > ordinal for row in assets if (mt := pattern.fullmatch(row['name']))),
+            'A newer durable generation already exists')
+    digest_all = hashlib.sha256()
+
+    class Sink:
+        def write(self, block):
+            digest_all.update(block)
+
+    for part in m['parts']:
+        api.download(part['id'], part['bytes'], part['sha256'], Sink())
+    ids = {selector['manifest_id'], *(part['id'] for part in m['parts'])}
+    rows = [row for row in assets if row['id'] in ids]
+    require(len(rows) == len(ids) and digest_all.hexdigest() == m['sha256']
+            and n.visibility(api, rows, time.time()+600)[0], 'Private predecessor readback incomplete')
+    return m
 
 
 def certify():

@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'preflight28' / part) for part in ('control', 'bridge')]
 from admission import PagedOwnerDraft, RELEASE_ID, REPO, REPO_ID, admit, encode, require
+import s1_209_parent
 import storage_admission as storage
 import precompile_cold as cold
 import unpublished_cold as unpublished
@@ -231,13 +232,19 @@ def preserved_parent(api, release, ticket, ack, genesis, head, now, created, *, 
     return claim_id
 
 
-def parent_run(api, release, resume, head, genesis, now_run, created):
+def parent_run(api, release, resume, head, genesis, now_run, created, *, require_unclaimed=False):
     # Only one continuation can claim a given prior producer. Recovering an already
     # published APK uses the existing receiver even when the workflow later failed.
     old = resume['origin_run']
+    if require_unclaimed:
+        name = f'{CAMPAIGN}-after-{old}-claim.json'
+        require(not any(row['name'] == name for row in release['assets']),
+                'A continuation already holds the original checkpoint claim')
+    expected_head = s1_209_parent.expected_head(old, resume['ordinal'], head,
+                                               resume['manifest_id'], resume['manifest_sha'])
     prior = api.metadata(f'{api.BASE}/actions/runs/{old}/attempts/1')
     require(old != now_run and prior['id'] == old and prior['run_attempt'] == 1 and
-            prior['head_sha'] == head and prior['head_branch'] == BRANCH and prior['path'] == WORKFLOW and
+            prior['head_sha'] == expected_head and prior['head_branch'] == BRANCH and prior['path'] == WORKFLOW and
             prior['event'] == 'workflow_dispatch' and prior['repository']['id'] == prior['head_repository']['id'] == REPO_ID and
             owner_account(prior['actor']) and prior['status'] == 'completed' and
             prior['conclusion'] in ('failure', 'cancelled', 'timed_out', 'startup_failure') and
@@ -273,8 +280,12 @@ def parent_run(api, release, resume, head, genesis, now_run, created):
         require(len(raw.getvalue()) == row['size'] and sha(raw.getvalue()) == row['digest'][7:], 'Prior claim readback failed')
         body = json.loads(raw.getvalue())
         if body.get('origin_run') == old:
+            if expected_head != head:
+                require((row['id'], row['name'], row['digest']) ==
+                        (s1_209_parent.CLAIM, f'{CAMPAIGN}-after-{preserved.RUN}-claim.json',
+                         'sha256:' + s1_209_parent.CLAIM_SHA), 'Original retained checkpoint owner claim differs')
             expected = dict(schema=1, campaign=CAMPAIGN, repository_id=REPO_ID, release_id=RELEASE_ID,
-                            branch=BRANCH, workflow=WORKFLOW, head=head, genesis=genesis, producer_attempt=1,
+                            branch=BRANCH, workflow=WORKFLOW, head=expected_head, genesis=genesis, producer_attempt=1,
                             destination_commitment=DESTINATION_HASH, recipient=RECIPIENT)
             require(all(body.get(k) == v for k,v in expected.items()), 'Prior claim does not bind these inputs and owner')
             found.append(row['id'])
