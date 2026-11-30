@@ -33,7 +33,7 @@ SHARED_MODULES = {
     'preflight28/bridge/normal.py': {'parent_read_run', 'get_manifest', 'acquire'},
     'preflight209/owner.py': {'parent_run'},
 }
-COMPATIBLE_TREE = '3cc782517fdb49eae678bb3d3b98c7b1fdd1a9e88e09c3c87996304592328c70'
+COMPATIBLE_TREE = '48f9051c27874eebe329f233e3786d8011de19f45da9982a959889ebe6ebbdd9'
 
 
 def require(ok, message):
@@ -55,10 +55,27 @@ def compatible_tree(head):
         if path not in ADMISSION_PATHS:
             h.update(entry + b'\0')
             continue
-        if path in SHARED_MODULES:
-            mode, kind, oid = attrs.split()
-            require((mode, kind) == (b'100644', b'blob'), 'Changed shared module mode or type')
-            source = git('cat-file', 'blob', oid).decode('utf-8')
+        if path not in SHARED_MODULES and path not in {
+                '.github/workflows/bare-checkpoint-transfer.yml', 'preflight209/campaign.py'}:
+            continue
+        mode, kind, oid = attrs.split()
+        require((mode, kind) == (b'100644', b'blob'), 'Changed campaign file mode or type')
+        source = git('cat-file', 'blob', oid).decode('utf-8')
+        if path == '.github/workflows/bare-checkpoint-transfer.yml':
+            # Only the trial-mode tags on slot01 and result may differ. Preserve
+            # every ordinary slot input, dependency, and the terminal checker.
+            anchor = '\n  slot01:\n'
+            require(source.count(anchor) == 1, 'Missing or ambiguous production slot chain')
+            tail = source.split(anchor)[1]
+            tail = tail.removeprefix("    if: ${{ inputs.mode == 'build-apk' }}\n")
+            tail = tail.replace("    if: ${{ always() && inputs.mode == 'build-apk' }}\n",
+                                "    if: ${{ always() }}\n", 1)
+            h.update(raw_path + b'\0' + tail.encode('utf-8') + b'\0')
+        elif path == 'preflight209/campaign.py':
+            anchor = '\ndef certify():\n'
+            require(source.count(anchor) == 1, 'Missing or ambiguous final acceptance function')
+            h.update(raw_path + b'\0' + source.split(anchor)[1].encode('utf-8') + b'\0')
+        else:
             lines = source.splitlines(keepends=True)
             for node in ast.parse(source).body:
                 is_parent_reader = isinstance(node, ast.FunctionDef) and node.name in SHARED_MODULES[path]
