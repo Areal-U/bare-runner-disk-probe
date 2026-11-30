@@ -395,6 +395,12 @@ def issue():
                 b.endpoint(url)
                 record["endpoints"].append(url)
             finally:conn.close()
+    if R209 and os.environ.get('R209_APT_SCOPED') == 'true':
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'preflight209'))
+        import apt_input_lease
+        apt_input_lease.scope('build-apk')
+        record['ubuntu_inputs'] = apt_input_lease.issue(api)
     tmp=ROOT/"input.json"
     tmp.write_text(json.dumps(record))
     b.encrypt(ROOT/"incoming/public.pem",tmp,ROOT/"input.cms")
