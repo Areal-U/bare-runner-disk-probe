@@ -39,7 +39,7 @@ jobs:
       contents: write
       actions: read
     env:
-      VERIFY_ORIGINAL: ${{ inputs.resume != '' && fromJSON(inputs.resume).origin_run == 46321411129 }}
+      VERIFY_ORIGINAL: ${{ inputs.resume != '' && (fromJSON(inputs.resume).origin_run == 46321411129 || fromJSON(inputs.resume).origin_run == 46391299493) }}
       BARE_GENERATION: 2.0.9
       R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
     outputs:
@@ -107,7 +107,7 @@ jobs:
   verify-restore:
     name: Verify source inputs and Siso frontier on an independent runner
     needs: admit
-    if: ${{ inputs.mode == 'verify-checkpoint' && github.ref == 'refs/heads/bare-209-source-restore-20261130' }}
+    if: ${{ inputs.mode == 'verify-checkpoint' && github.ref == 'refs/heads/bare-209-s2-apt-recovery-20261201' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
