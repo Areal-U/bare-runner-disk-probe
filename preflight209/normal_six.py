@@ -210,13 +210,17 @@ def stage():
         item = receipts[path]
         if [item['package'], item['version'], item['arch']] != [name, version, arch]:
             raise ValueError('Conflicting fixed receipt: ' + path)
-    incoming = temp / 'fixed-six-payload'
+    offline = os.environ.get('BARE_APT_OFFLINE') == '1'
+    incoming = temp / 'bare-apt-packages' / '809' if offline else temp / 'fixed-six-payload'
+    if offline and not incoming.is_dir():
+        raise ValueError('Missing saved Chromium package transaction')
     if incoming.is_symlink():
         raise ValueError('Unexpected saved package directory link')
     reuse = incoming.exists()
     if reuse:
         names = {Path(p).name for p in receipts}
-        if not incoming.is_dir() or {p.name for p in incoming.iterdir()} != names:
+        actual_names = {p.name for p in incoming.iterdir()} if incoming.is_dir() else set()
+        if (offline and not names <= actual_names) or (not offline and actual_names != names):
             raise ValueError('Saved package set differs from the six authorized objects')
     stop = threading.Event()
     def one(path):
