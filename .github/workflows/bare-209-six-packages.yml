@@ -3,11 +3,14 @@ on:
   push:
     branches: [bare-209-six-packages-20261130]
     paths: [.github/workflows/bare-209-six-packages.yml]
-permissions:
-  contents: read
-  actions: read
+permissions: {}
 jobs:
   verify:
+    # The unchanged private-receipt job uses the same scope to see unpublished Drafts.
+    # The seed reader and storage admission use only GET, and checkout does not persist credentials.
+    permissions:
+      contents: write
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -15,6 +18,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Receive the fixed package ZIP from its dedicated Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 5
+        run: python3 -I preflight209/seed_six.py
       - name: Fetch the fixed six files and check their Debian control records
         id: acquire
         timeout-minutes: 18
@@ -23,7 +31,7 @@ jobs:
           python3 -I preflight209/normal_six.py
       - name: Compare each downloaded file with its recorded size and SHA
         id: check
-        if: always()
+        if: ${{ !cancelled() && steps.acquire.outcome != 'skipped' }}
         run: |
           python3 - <<'PY'
           import hashlib
