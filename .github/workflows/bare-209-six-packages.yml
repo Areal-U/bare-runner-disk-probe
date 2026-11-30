@@ -9,17 +9,20 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Fetch the fixed six files and check their Debian control records
+        id: acquire
+        timeout-minutes: 18
         run: |
           set -euo pipefail
           python3 -I preflight209/normal_six.py
       - name: Compare each downloaded file with its recorded size and SHA
+        id: check
         if: always()
         run: |
           python3 - <<'PY'
@@ -27,29 +30,43 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import shutil
+          import subprocess
 
           root = Path(os.environ["RUNNER_TEMP"]) / "verified-six"
           receipts = json.loads((root / "receipts.json").read_bytes())
           if len(receipts) != 6:
               raise ValueError("Expected six package receipts")
+          retained = root.parent / "six-verified-for-storage"
+          retained.mkdir(mode=0o700)
           valid = 0
           total = 0
           for path, row in sorted(receipts.items()):
               package = root / Path(path).name
-              if not package.is_file():
+              if not package.is_file() or package.is_symlink():
                   print("Missing:", package.name, flush=True)
                   continue
               size = package.stat().st_size
               digest = hashlib.sha256(package.read_bytes()).hexdigest()
               print(package.name, size, digest, flush=True)
-              if (size, digest) == (row["bytes"], row["sha256"]):
-                  valid += 1
-                  total += size
+              if (size, digest) != (row["bytes"], row["sha256"]):
+                  raise ValueError("Package differs from its fixed receipt: " + package.name)
+              fields = subprocess.check_output(["dpkg-deb", "--show", "--showformat=${Package}|${Version}|${Architecture}",
+                                                 str(package)], text=True).split("|")
+              if fields != [row["package"], row["version"], row["arch"]]:
+                  raise ValueError("Unexpected Debian control record: " + package.name)
+              shutil.copyfile(package, retained / package.name)
+              valid += 1
+              total += size
           print("Verified packages:", valid, "bytes:", total)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+              print(f"count={valid}", file=outputs)
           if (valid, total) != (6, 12538686):
               raise ValueError("Incomplete package receipt")
           PY
       - name: Check the public repository and space for the retained packages
+        id: space
+        if: ${{ !cancelled() && steps.check.outputs.count != '' && steps.check.outputs.count != '0' }}
         env:
           GH_TOKEN: ${{ github.token }}
           R28_STORAGE_CEILING: '51539607552'
@@ -72,13 +89,13 @@ jobs:
               with urlopen(request, timeout=25) as response:
                   return json.load(response)
 
-          storage.public_host(get(storage.BASE), os.environ["RUNNER_ENVIRONMENT"])
           storage.admit(get, os.environ, 12538686 + 65536, 3, stage="control")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.space.outcome == 'success' }}
         with:
-          name: ubuntu-six-public-debs
-          path: ${{ runner.temp }}/verified-six/*.deb
+          name: ${{ steps.acquire.outcome == 'success' && steps.check.outcome == 'success' && 'ubuntu-six-public-debs' || 'ubuntu-six-partial-recovery' }}
+          path: ${{ runner.temp }}/six-verified-for-storage/*.deb
           retention-days: 3
           if-no-files-found: error
           compression-level: 0
