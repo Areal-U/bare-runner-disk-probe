@@ -1,19 +1,19 @@
 """Physically restore the admitted S1 on a separate VM, without compiling or publishing."""
+from collections import Counter
+from itertools import groupby
+import heapq
 import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'preflight28/bridge'), str(ROOT / 'preflight28/graph')]
 
-import graph
-import retained209
+import input_state
 import s1_209_parent as original
-from checkpoint209 import check_archive, digest, encode, identity, require
+from checkpoint209 import digest, encode, require
 
 REMAINING = 50282
 
@@ -64,44 +64,81 @@ def fetch(stage):
         raise
 
 
-def restore(stage):
-    require(not os.environ.get('GH_TOKEN') and not os.environ.get('GITHUB_TOKEN'),
-            'Restore must run without repository credentials')
-    check_admission(os.environ)
-    require(stage.is_dir() and not stage.is_symlink(), 'Missing private restore directory')
-    try:
-        manifest = json.loads((stage / 'parent.json').read_bytes())
-        original.verify_manifest(manifest)
-        archive = stage / 'parent.tar.zst'
-        proof = check_archive(archive, manifest)
-        require(proof['remaining'] == REMAINING and proof['next_has_headroom'] is True,
-                'Retained frontier or headroom differs')
-        # No files are extracted until the ordinary checker has consumed every tar member.
-        with tempfile.TemporaryDirectory(dir=stage, prefix='restored-') as temp:
-            subprocess.run(['tar', '--zstd', '--extract', '--no-same-owner', '--same-permissions',
-                            '--delay-directory-restore', '-f', str(archive)], check=True, cwd=temp)
-            out = Path(temp) / 'out/Bare'
-            state = out / '.r209'
-            tree = retained209.content(retained209.source_rows(out))
-            require(tree == proof['retained']['tree'], 'Extracted paths, modes or contents differ')
-            require(digest(state / 'proof.json') == manifest['proof_sha']
-                    and identity(proof) == manifest['identity'], 'Extracted proof differs')
-            require(digest(state / 'inputs.gz') == proof['inputs']
-                    and digest(state / 'git-heads.json') == proof['git_heads']
-                    and graph.fixed_graph(out) == proof['graph'], 'Extracted inputs or build graph differ')
-            frontier = state / 'frontier.json'
-            require(digest(frontier) == proof['plan'] and len(json.loads(frontier.read_bytes())) == REMAINING,
-                    'Extracted target frontier differs')
-            print(f'R209_TRIAL_PHYSICAL_RESTORE manifest={original.MANIFEST} identity={original.IDENTITY} '
-                  f'retained_entries={tree["entries"]} retained_sha256={tree["sha256"]} '
-                  f'graph_sha256={proof["graph"]} recorded_inputs_sha256={proof["inputs"]} '
-                  f'frontier_sha256={proof["plan"]} stored_remaining={REMAINING}', flush=True)
-    finally:
-        shutil.rmtree(stage)
+def input_key(row):
+    # Both the stored manifest and the live input walker put children before directories.
+    return (row[0], tuple((0, part) for part in Path(row[1]).parts) + ((1, ''),))
+
+
+def differences(saved, current):
+    """Read both complete streams, keeping additions/removals from shifting the comparison."""
+    tagged = heapq.merge(((row, 'saved') for row in saved), ((row, 'current') for row in current),
+                         key=lambda item: input_key(item[0]))
+    total = Counter()
+    changes = Counter()
+    examples = []
+    for _, grouped in groupby(tagged, lambda item: input_key(item[0])):
+        items = list(grouped)
+        pair = {side: row for row, side in items}
+        require(len(pair) == len(items), 'Repeated source input in diagnostic')
+        total.update(pair.keys())
+        if len(pair) == 1:
+            change = 'missing' if 'saved' in pair else 'extra'
+        else:
+            old, new = pair['saved'], pair['current']
+            fields = [key for i, key in ((2, 'kind'), (3, 'mode'), (5, 'value')) if old[i] != new[i]]
+            if not fields:
+                continue
+            change = '+'.join(fields)
+        changes[change] += 1
+        if len(examples) < 24:
+            row = items[0][0]
+            # Show paths and regular-file metadata, never file bytes or symlink targets.
+            evidence = {side: dict(kind=r[2], mode=r[3], size_sha256=r[5] if r[2] == 'file' else None)
+                        for side, r in pair.items()}
+            examples.append(dict(root=row[0], path=row[1], change=change, evidence=evidence))
+    return dict(scanned=total, differences=changes, examples=examples)
+
+
+def trial_input():
+    import segment
+    require(Path.cwd() == segment.SRC and not os.environ.get('GH_TOKEN') and not os.environ.get('GITHUB_TOKEN'),
+            'Verification requires the ordinary source root without repository credentials')
+    manifest = json.loads((segment.WORK / 'parent.json').read_bytes())
+    original.verify_manifest(manifest)
+    proof_path = segment.STATE / 'proof.json'
+    require(digest(proof_path) == manifest['proof_sha'], 'Restored proof differs from the admitted S1')
+    proof = json.loads(proof_path.read_bytes())
+    inputs = segment.STATE / 'inputs.gz'
+    require(digest(inputs) == proof['inputs'], 'Restored inputs differ from the admitted S1')
+    return segment, proof, inputs
+
+
+def diagnose_inputs():
+    _, _, inputs = trial_input()
+    fresh = (row for row, _ in input_state.inputs(input_state.checkpoint.ROOTS))
+    report = differences(input_state.rows(inputs), fresh)
+    print('R209_SOURCE_DIAGNOSTIC ' + json.dumps(report, sort_keys=True), flush=True)
+
+
+def check_prepared():
+    segment, proof, _ = trial_input()
+    measured = segment.WORK / 'before.json'
+    require(digest(measured) == proof['plan'] and len(json.loads(measured.read_bytes())) == proof['remaining'] == REMAINING,
+            'Actual Siso target frontier differs from the saved checkpoint')
+    require((segment.WORK / 'graph').read_text() == proof['graph'], 'Actual prepared build graph differs')
+    print(f'R209_TRIAL_SOURCE_RESTORE manifest={original.MANIFEST} part={original.PART} '
+          f'identity={original.IDENTITY} retained_entries={proof["retained"]["tree"]["entries"]} '
+          f'inputs_sha256={proof["inputs"]} graph_sha256={proof["graph"]} '
+          f'frontier_sha256={proof["plan"]} actual_remaining={REMAINING}', flush=True)
 
 
 if __name__ == '__main__':
     os.umask(0o077)
-    if len(sys.argv) != 2 or sys.argv[1] not in ('fetch', 'restore'):
-        raise SystemExit('Expected fetch or restore')
-    {'fetch': fetch, 'restore': restore}[sys.argv[1]](Path(os.environ['RUNNER_TEMP']) / 'r209-restore-trial')
+    if sys.argv[1:] == ['fetch']:
+        fetch(Path(os.environ['RUNNER_TEMP']) / 'r209-restore-trial')
+    elif sys.argv[1:] == ['diagnose-inputs']:
+        diagnose_inputs()
+    elif sys.argv[1:] == ['check-prepared']:
+        check_prepared()
+    else:
+        raise SystemExit('Expected fetch, diagnose-inputs or check-prepared')

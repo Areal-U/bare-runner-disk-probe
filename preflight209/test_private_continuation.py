@@ -178,5 +178,59 @@ class TestReceipt(unittest.TestCase):
                 parent.expected_head(parent.RUN,bad['ordinal'],'1'*40,bad['manifest_id'],bad['manifest_sha'])
 
 
+class SourceTrial(unittest.TestCase):
+    def test_diagnostic_compares_complete_ordered_inputs_without_mtime_or_shifts(self):
+        import private_restore_trial as trial
+        old = [['src', name, 'file', 420, 1, [1, '0'*64]] for name in ('a','b','d','e','f')]
+        new = copy.deepcopy(old)
+        new[0][4] += 1
+        new[1][3] = 384
+        new[2][1] = 'c'
+        new[3][5] = [1, '1'*64]
+        new[4][2], new[4][5] = 'symlink', ['literal', 'do-not-disclose-target']
+        report = trial.differences(old, new)
+        self.assertEqual(report['scanned'], {'saved':5,'current':5})
+        self.assertEqual(report['differences'], {'mode':1,'extra':1,'missing':1,'value':1,'kind+value':1})
+        self.assertNotIn('do-not-disclose-target', json.dumps(report))
+        self.assertEqual([e['path'] for e in report['examples']], ['b','c','d','e','f'])
+        self.assertEqual(trial.differences(old, copy.deepcopy(old))['differences'], {})
+        many = [['src', f'{i:03}', 'file', 420, 1, [1, '0'*64]] for i in range(30)]
+        self.assertEqual(len(trial.differences([], many)['examples']), 24)
+
+    def test_real_plan_difference_summary_always_rejects_and_bounds_paths(self):
+        import contextlib
+        import io
+        import segment
+        old = segment.encode([[['a'],'cxx'],[['b'],'link']])
+        segment.verify_frontier([[['a'],'cxx'],[['b'],'link']], old)
+        for actual in ([], [[['b'],'copy'],[['x'],'sensitive string excluded from log']]):
+            with contextlib.redirect_stdout(io.StringIO()) as log, self.assertRaises(ValueError):
+                segment.verify_frontier(actual, old)
+            report = json.loads(log.getvalue().split(' ',1)[1])
+            self.assertEqual(report['missing']['count'], 1 if actual else 2)
+            self.assertEqual(report['added']['count'], int(bool(actual)))
+            self.assertEqual(report['changed']['count'], int(bool(actual)))
+            self.assertNotIn('sensitive',log.getvalue())
+
+    def test_full_plan_compares_content_count_and_graph(self):
+        import private_restore_trial as trial
+        with tempfile.TemporaryDirectory() as t:
+            work = Path(t)
+            plan = work / 'before.json'
+            plan.write_text('[["output","rule"]]')
+            (work / 'graph').write_text('current graph')
+            proof = dict(plan=trial.digest(plan), remaining=1, graph='current graph', inputs='fixed inputs',
+                         retained={'tree':{'entries':2}})
+            with patch.object(trial,'trial_input',return_value=(Mock(WORK=work),proof,None)), patch.object(trial,'REMAINING',1):
+                trial.check_prepared()
+                with patch.dict(proof,remaining=2), self.assertRaises(ValueError):
+                    trial.check_prepared()
+                with patch.dict(proof,graph='wrong graph'), self.assertRaises(ValueError):
+                    trial.check_prepared()
+                plan.write_text('[["different output","rule"]]')
+                with self.assertRaises(ValueError):
+                    trial.check_prepared()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,170 @@
+{
+  "run": {
+    "id": 46349244533,
+    "head_branch": "bare-coexist-v2.0.9",
+    "head_sha": "b0be25dfdf6247f938c8d3ef5ef10d43b184a8b4",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "event": "workflow_dispatch",
+    "path": ".github/workflows/bare-checkpoint-transfer.yml",
+    "created_at": "2026-11-30T03:47:28Z",
+    "updated_at": "2026-11-30T04:20:33Z"
+  },
+  "tree": "09536b61762eac13b2dd27918a0b739a41b744e3",
+  "jobs": [
+    {
+      "id": 141618695883,
+      "name": "Verify original private checkpoint receipt",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141618827232,
+      "name": "Verify new generation and bind owner registration",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141618997631,
+      "name": "slot01 / Check owner lease, retention and free storage before interval",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141618998987,
+      "name": "Restore exact original checkpoint on an independent runner",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141619131554,
+      "name": "slot01 / Compile APK slot 2",
+      "conclusion": "failure",
+      "failed_steps": [
+        [
+          17,
+          "Compile on the reviewed normal entry and freeze its actual frontier"
+        ]
+      ]
+    },
+    {
+      "id": 141619131587,
+      "name": "slot01 / Receive private checkpoint slot 2",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141629180086,
+      "name": "slot01 / Recover original owner ciphertext from exact cache",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629391567,
+      "name": "slot02",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629391593,
+      "name": "slot01 / Certify exact private result",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629392521,
+      "name": "slot03",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629392814,
+      "name": "slot05",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629392842,
+      "name": "slot06",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629393136,
+      "name": "slot04",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629393577,
+      "name": "slot07",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629394183,
+      "name": "slot08",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629394199,
+      "name": "Check terminal certificate",
+      "conclusion": "failure",
+      "failed_steps": [
+        [
+          2,
+          "Require one recovered encrypted terminal and no failed slot"
+        ]
+      ]
+    },
+    {
+      "id": 141629394588,
+      "name": "slot10",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629394611,
+      "name": "slot09",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629395064,
+      "name": "slot11",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141629395875,
+      "name": "slot12",
+      "conclusion": "skipped",
+      "failed_steps": []
+    }
+  ],
+  "artifacts": [
+    {
+      "id": 15346941986,
+      "name": "r209-46349244533-a1-s02-outcome",
+      "size_in_bytes": 536,
+      "digest": "sha256:83461956a8cddd00ff727a3d82619f7d96437d397bae60ead15c475a7b756463",
+      "expires_at": "2026-12-01T04:19:44Z"
+    },
+    {
+      "id": 15345756977,
+      "name": "r209-46349244533-a1-s02-descriptor",
+      "size_in_bytes": 12111,
+      "digest": "sha256:b33eb86774ad68e9150891620dc614f00def11f4814daf8c192d9b49c7dc6a4a",
+      "expires_at": "2026-12-01T03:51:47Z"
+    },
+    {
+      "id": 15345582540,
+      "name": "r209-46349244533-a1-s02-key",
+      "size_in_bytes": 2285,
+      "digest": "sha256:232f34b3988bd7333941a3a3443fe937d91b928ae94022f6fbe43f0dc8d42b18",
+      "expires_at": "2026-12-01T03:51:05Z"
+    }
+  ]
+}
