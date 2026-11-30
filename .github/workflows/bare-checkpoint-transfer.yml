@@ -105,11 +105,11 @@ jobs:
         R209_GENESIS: ${{ steps.source.outputs.genesis }}
       run: python3 preflight209/owner.py bind --ticket-id "$TICKET" --ticket-sha "$TICKET_SHA" --genesis "$R209_GENESIS"
   verify-restore:
-    name: Restore exact original checkpoint on an independent runner
+    name: Verify source inputs and Siso frontier on an independent runner
     needs: admit
-    if: ${{ inputs.mode == 'verify-checkpoint' && github.ref == 'refs/heads/bare-209-private-receipt-20261130' }}
+    if: ${{ inputs.mode == 'verify-checkpoint' && github.ref == 'refs/heads/bare-209-source-restore-20261130' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     permissions:
       contents: write
       actions: read
@@ -130,17 +130,17 @@ jobs:
         ref: ${{ github.sha }}
         persist-credentials: false
     - run: python3 preflight28/transport/prepare.py tools
-    - name: Reserve space on this disposable restore runner when needed
-      run: |
-        if ! python3 -c 'import os,shutil,sys; sys.exit(shutil.disk_usage(os.environ["RUNNER_TEMP"]).free < 1258776866 + 20*1024**3)'; then
-          bash preflight28/bridge/host_space.sh
-        fi
+    - name: Prepare the standard disposable runner disk
+      run: bash preflight28/bridge/host_space.sh
     - name: Read the same generation and its original claim
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 preflight209/private_restore_trial.py fetch
-    - name: Restore and validate all retained outputs and the saved frontier
-      run: python3 preflight209/private_restore_trial.py restore
+    - name: Prepare pinned Chromium, official patches, tools and Personal resources
+      timeout-minutes: 60
+      run: bash preflight209/setup.sh
+    - name: Compare all restored inputs and plan the normal APK target
+      run: bash preflight209/worker.sh --verify-source-restore
   slot01:
     if: ${{ inputs.mode == 'build-apk' }}
     needs: admit
