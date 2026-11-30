@@ -90,13 +90,14 @@ def parent_read_run(selector=None):
         # must independently match this exact old run, slot, CI SHA and schema.
         result = b.api_json(f"/repos/{b.REPO}/actions/runs/{origin}")
         head = os.environ["GITHUB_SHA"]
-        if int(origin) == s1_209_parent.RUN and head != s1_209_parent.HEAD:
+        retained = s1_209_parent.pinned(int(origin))
+        if retained and head != retained.HEAD:
             if selector is None:
                 selector = dict(origin_run=int(origin), ordinal=slot()-1,
                                 manifest_id=b.env_int("R28_PARENT_MANIFEST"),
                                 manifest_sha=os.environ["R28_PARENT_MANIFEST_SHA"])
-            b.require(selector == s1_209_parent.SELECTOR and slot() == 2,
-                      "Migrated parent selector does not identify the retained first slot")
+            b.require(selector == retained.SELECTOR and slot() == retained.ORDINAL + 1,
+                      "Migrated parent selector does not identify the retained checkpoint")
             head = s1_209_parent.expected_head(int(origin), selector['ordinal'], head,
                                                selector['manifest_id'], selector['manifest_sha'])
             b.require(result["id"] == int(origin) and result["conclusion"] == "failure"
