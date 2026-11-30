@@ -5,20 +5,20 @@ on:
     paths: [.github/workflows/bare-209-six-packages.yml]
 permissions:
   contents: read
+  actions: read
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: e433fac19ceb5923bbcb8fbfd59e246a0e3c0dca
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Run the production six-package acquisition
+      - name: Fetch the fixed six files and check their Debian control records
         run: |
           set -euo pipefail
-          test "$(git rev-parse 'HEAD^{tree}')" = bcbb02a3d70dce91c1315352e8872ba197b1a5df
-          python3 preflight28/transport/normal_deps.py
+          python3 -I preflight209/normal_six.py
       - name: Compare each downloaded file with its recorded size and SHA
         if: always()
         run: |
@@ -49,3 +49,36 @@ jobs:
           if (valid, total) != (6, 12538686):
               raise ValueError("Incomplete package receipt")
           PY
+      - name: Check the public repository and space for the retained packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R28_STORAGE_CEILING: '51539607552'
+          R28_STORAGE_UNTIL: '1799053200'
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from urllib.request import Request, urlopen
+
+          sys.path.insert(0, "preflight28/bridge")
+          import storage_admission as storage
+
+          def get(path):
+              request = Request("https://api.github.com" + path, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+              })
+              with urlopen(request, timeout=25) as response:
+                  return json.load(response)
+
+          storage.public_host(get(storage.BASE), os.environ["RUNNER_ENVIRONMENT"])
+          storage.admit(get, os.environ, 12538686 + 65536, 3, stage="control")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ubuntu-six-public-debs
+          path: ${{ runner.temp }}/verified-six/*.deb
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
