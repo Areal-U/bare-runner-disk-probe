@@ -10,6 +10,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from itertools import chain
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -20,23 +21,31 @@ LAUNCHPAD = 'https://launchpad.net/ubuntu/+archive/primary/+files/'
 API = 'https://api.launchpad.net/devel/ubuntu/+archive/primary'
 LIBRARIAN = 'https://launchpadlibrarian.net/'
 STOP_HTTP = {401, 403, 429}
-RETRY_HTTP = {404, 408, 410, 500, 502, 503, 504}
+TEMPORARY_HTTP = {408, 500, 502, 503, 504}
+UNAVAILABLE_HTTP = {404, 410}
+SNAPSHOT_FIRST = {'libc6', 'libcpanel-json-xs-perl', 'libruby3.0'}  # Verified in run 46358806769.
 
 
 def routes(path, item, probe):
     name = Path(path).name
     if item['url'] != LAUNCHPAD + name or item['source'] != 'launchpadlibrarian.net' or item['route'] != 'binary':
         raise ValueError('Unexpected fixed R26 source for ' + name)
+    snapshot = probe['SNAP'] + path
+    use_snapshot = path != probe['DENIED_PATH']
+    if use_snapshot and item['package'] in SNAPSHOT_FIRST:
+        yield snapshot
     yield item['url']
+    # All six exact API +files links returned official numeric Librarian redirects on Nov 30.
+    yield API + '/+files/' + name
     yield 'https://archive.ubuntu.com/ubuntu/' + path
     yield 'https://security.ubuntu.com/ubuntu/' + path
-    if path != probe['DENIED_PATH']:
-        yield probe['SNAP'] + path
+    if use_snapshot and item['package'] not in SNAPSHOT_FIRST:
+        yield snapshot
 
 
 def get(url, size):
     p = urlsplit(url)
-    conn = http.client.HTTPSConnection(p.hostname, timeout=20)
+    conn = http.client.HTTPSConnection(p.hostname, timeout=90 if long_payload(url) else 20)
     try:
         conn.request('GET', p.path + ('?' + p.query if p.query else ''), headers={'User-Agent': 'Bare-fixed-six-receipt/1.0'})
         response = conn.getresponse()
@@ -56,6 +65,13 @@ def file_kind(url, name):
     return None
 
 
+def long_payload(url):
+    # Both outstanding files timed out before the old 20-second deadline.
+    return (url.startswith(LIBRARIAN) or
+            url == 'https://snapshot.ubuntu.com/ubuntu/20261112T093000Z/pool/main/r/ruby3.0/'
+                   'ruby3.0_3.0.2-7ubuntu2.13_amd64.deb')
+
+
 def read_status(url, name, limit, stop, read):
     if stop.is_set():
         raise RuntimeError('Public package retrieval halted by upstream response')
@@ -71,16 +87,32 @@ def read_status(url, name, limit, stop, read):
     return status, data, location
 
 
-def receive_url(url, name, size, stop, read=get):
+def receive_url(url, name, size, stop, read=get, exhausted=None):
     """The fixed pool URLs do not redirect. Launchpad links lead to one exact binary."""
     seen = set()
+    if exhausted is None:
+        exhausted = set()
     for _ in range(5):
         if url in seen:
             raise ValueError(f'{name}: redirect loop')
         seen.add(url)
+        if url in exhausted:
+            return None
         kind = file_kind(url, name)
-        status, data, location = read_status(url, name, size, stop, read)
-        if status is None or status in RETRY_HTTP:
+        if kind == 'object':
+            object_id = urlsplit(url).path.split('/')[1]
+            print(f'{name}: candidate Librarian ID {object_id} (payload not yet verified)', flush=True)
+        attempts = 2 if long_payload(url) else 1
+        for attempt in range(1, attempts + 1):
+            if attempts == 2:
+                print(f'{name}: {urlsplit(url).hostname} attempt {attempt}/2, socket timeout 90 s', flush=True)
+            status, data, location = read_status(url, name, size, stop, read)
+            if status is not None and status not in TEMPORARY_HTTP:
+                break
+            if attempt < attempts:
+                time.sleep(3)
+        if status is None or status in TEMPORARY_HTTP or status in UNAVAILABLE_HTTP:
+            exhausted.add(url)
             return None
         if status in {301, 302, 303, 307, 308}:
             target = urljoin(url, location) if location else ''
@@ -132,6 +164,13 @@ def published_files(item, name, stop, read=get):
         for link in links or []:
             if isinstance(link, str) and file_kind(link, name):
                 yield link
+        # Launchpad also identifies the actual build on the matched publication.
+        # Ignore PPAs and foreign API roots, even when a package is a copy from a PPA.
+        build = row.get('build_link')
+        if isinstance(build, str) and build.startswith('https://api.launchpad.net/devel/ubuntu/'):
+            file_url = build.replace('https://api.launchpad.net/devel/', 'https://launchpad.net/', 1) + '/+files/' + name
+            if '/+build/' in build and file_kind(file_url, name) == 'link':
+                yield file_url
 
 
 def store_payload(root, path, item, data):
@@ -190,11 +229,12 @@ def stage():
             store_payload(root, path, item, source.read_bytes())
             return
         tried = set()
+        exhausted = set()
         for url in chain(routes(path, item, probe), published_files(item, name, stop)):
             if url in tried:
                 continue
             tried.add(url)
-            result = receive_url(url, name, item['bytes'], stop)
+            result = receive_url(url, name, item['bytes'], stop, exhausted=exhausted)
             if result is not None:
                 final_url, data = result
                 store_payload(root, path, item, data)
