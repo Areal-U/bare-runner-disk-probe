@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # These two Git trees are the original producer and the first reviewed reader.
 PRIOR_TREES = {'997e8d397ec7aa64d74a7061a49cb1173cfe7ea4', '09536b61762eac13b2dd27918a0b739a41b744e3'}
 COMPATIBLE_TREE = '48f9051c27874eebe329f233e3786d8011de19f45da9982a959889ebe6ebbdd9'
-REVIEWED_RESTORE = 'b5ed8d1b621d421458a4f620338a0820dbf08a5971952f54cc3529cf0d5848a6'
+REVIEWED_RESTORE = 'c5905c4fde212777d5586421797570d5e36d05706f0eea3a28dfd2dd0246fa3b'
 
 
 def require(ok, message):
