@@ -108,3 +108,13 @@ def evidence(api, release, now, created, storage, instant, repo_id, owner_accoun
         cache = api.metadata(api.BASE + '/actions/caches?' + q)
         require(type(cache['total_count']) is int and cache['total_count'] == 0 and cache['actions_caches'] == [],
                 'A cache from the failed restore needs reconciliation')
+
+
+def case(resume, head):
+    import sys
+    import failed_s2_restore
+    if applies(resume, head):
+        return sys.modules[__name__]
+    if failed_s2_restore.applies(resume, head):
+        return failed_s2_restore
+    return None

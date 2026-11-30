@@ -237,14 +237,14 @@ def parent_run(api, release, resume, head, genesis, now_run, created, *, require
     # Only one continuation can claim a given prior producer. Recovering an already
     # published APK uses the existing receiver even when the workflow later failed.
     old = resume['origin_run']
-    replacement = failed_restore.applies(resume, head)
+    replacement = failed_restore.case(resume, head)
     if replacement:
-        failed_restore.evidence(api, release, now or datetime.now(timezone.utc), created,
+        replacement.evidence(api, release, now or datetime.now(timezone.utc), created,
                                 storage, instant, REPO_ID, owner_account)
         if require_unclaimed:
-            failed_restore.previous_claim(api, release)
+            replacement.previous_claim(api, release)
     if require_unclaimed:
-        name = failed_restore.NAME if replacement else f'{CAMPAIGN}-after-{old}-claim.json'
+        name = replacement.NAME if replacement else f'{CAMPAIGN}-after-{old}-claim.json'
         require(not any(row['name'] == name for row in release['assets']),
                 'A continuation already holds the original checkpoint claim')
     expected_head = s1_209_parent.expected_head(old, resume['ordinal'], head,
@@ -289,8 +289,8 @@ def parent_run(api, release, resume, head, genesis, now_run, created, *, require
         if body.get('origin_run') == old:
             if expected_head != head:
                 require((row['id'], row['name'], row['digest']) ==
-                        (s1_209_parent.CLAIM, f'{CAMPAIGN}-after-{preserved.RUN}-claim.json',
-                         'sha256:' + s1_209_parent.CLAIM_SHA), 'Original retained checkpoint owner claim differs')
+                        (s1_209_parent.pinned(old).CLAIM, s1_209_parent.pinned(old).CLAIM_NAME,
+                         'sha256:' + s1_209_parent.pinned(old).CLAIM_SHA), 'Original retained checkpoint owner claim differs')
             expected = dict(schema=1, campaign=CAMPAIGN, repository_id=REPO_ID, release_id=RELEASE_ID,
                             branch=BRANCH, workflow=WORKFLOW, head=expected_head, genesis=genesis, producer_attempt=1,
                             destination_commitment=DESTINATION_HASH, recipient=RECIPIENT)
@@ -310,8 +310,9 @@ def validate_route(ticket, ack, *, head, genesis, created, now, resume, terminal
             'Owner registration does not bind the fixed production head, inputs, product and free storage policy')
     require('resume' in ticket and 'resume' in ack and ticket['resume'] == ack['resume'] == resume,
             'Different continuation or an old claim used as a production origin')
-    if failed_restore.applies(resume, head):
-        failed_restore.owner_proof(ticket, ack)
+    replacement = failed_restore.case(resume, head)
+    if replacement:
+        replacement.owner_proof(ticket, ack)
     fields = ('destinations', 'registration_nonce', 'collector_registration_id', 'expires_at', 'storage_valid_until')
     require(pick(ticket, fields) == pick(ack, fields), 'Independent owner acknowledgement or destination differs')
     require(ack.get('state') == 'collector-read-back-owner-reservation' and
@@ -392,10 +393,11 @@ def bind(api, env, event, ticket_id, ticket_sha, genesis, *, verify_only=False, 
                                                               created, verify_only=verify_only)
         else:
             holder['prior_claim_asset_id'] = parent_run(api, release, resume, head, genesis, rid, created, now=clock())
-        if failed_restore.applies(resume, head):
-            failed_restore.independent_registration(api, release, ticket, ack, doc, instant)
-            holder['failed_restore_origin'] = failed_restore.PROOF
-            name = failed_restore.NAME
+        replacement = failed_restore.case(resume, head)
+        if replacement:
+            replacement.independent_registration(api, release, ticket, ack, doc, instant)
+            holder['failed_restore_origin'] = replacement.PROOF
+            name = replacement.NAME
         else:
             name = f"{CAMPAIGN}{suffix}-claim.json"
     window()

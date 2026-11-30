@@ -15,12 +15,14 @@ import input_state
 import s1_209_parent as original
 from checkpoint209 import digest, encode, require
 
-REMAINING = 50282
+original = original.pinned(int(os.environ.get('R28_PARENT_RUN') or original.RUN))
+require(original is not None, 'Unreviewed physical restore origin')
+REMAINING = original.REMAINING
 
 
 def check_admission(env):
     expected = {
-        'BARE_GENERATION': '2.0.9', 'R28_SLOT': '2', 'R28_PARENT_RUN': str(original.RUN),
+        'BARE_GENERATION': '2.0.9', 'R28_SLOT': str(original.ORDINAL + 1), 'R28_PARENT_RUN': str(original.RUN),
         'R28_PARENT_MANIFEST': str(original.MANIFEST), 'R28_PARENT_MANIFEST_SHA': original.MANIFEST_SHA,
         'R28_PARENT_SHA': original.SHA, 'R28_PARENT_IDENTITY': original.IDENTITY,
         'R209_GENESIS': original.GENESIS,
@@ -45,7 +47,7 @@ def fetch(stage):
     claim = owner.parent_run(api, api.draft(owner.RELEASE_ID), original.SELECTOR, os.environ['GITHUB_SHA'],
                              original.GENESIS, run_id, owner.instant(run['created_at']), require_unclaimed=True)
     require(claim == original.CLAIM, 'Restore trial parent claim differs')
-    record = normal.get_manifest(original.MANIFEST, original.MANIFEST_SHA, 1, run_id=original.RUN)
+    record = normal.get_manifest(original.MANIFEST, original.MANIFEST_SHA, original.ORDINAL, run_id=original.RUN)
     original.verify_manifest(record)
     stage.mkdir(mode=0o700)
     try:

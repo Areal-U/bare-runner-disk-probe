@@ -4,8 +4,8 @@ set -euo pipefail
 case "$#:${1:-}" in
   0:) verify_source=false ;;
   1:--verify-source-restore)
-    [[ ${GITHUB_JOB:-} == verify-restore && ${GITHUB_REF:-} == refs/heads/bare-209-source-restore-20261130 &&
-       ${R28_SLOT:-} == 2 && ${R28_PARENT_RUN:-} == 46321411129 && -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]]
+    [[ ${GITHUB_JOB:-} == verify-restore && ${GITHUB_REF:-} == refs/heads/bare-209-s2-apt-recovery-20261201 &&
+       ( ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 2:46321411129 || ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 3:46391299493 ) && -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]]
     verify_source=true ;;
   *) exit 2 ;;
 esac
@@ -37,7 +37,7 @@ if [[ $verify_source == false ]]; then
   (( R209_SENDER_UNTIL <= worker_cutoff )) || export R209_SENDER_UNTIL=$worker_cutoff
 fi
 ctx=(docker compose exec -T -w /work/chromium/src -e DEPOT_TOOLS_UPDATE -e DEPOT_TOOLS_METRICS -e PYTHONDONTWRITEBYTECODE
-     -e GITHUB_RUN_ID -e R28_SLOT -e R28_HEAD_SHA -e R28_PARENT_SHA -e R209_GENESIS -e R28_COLLECTION_CLAIM
+     -e R28_PARENT_RUN -e GITHUB_RUN_ID -e R28_SLOT -e R28_HEAD_SHA -e R28_PARENT_SHA -e R209_GENESIS -e R28_COLLECTION_CLAIM
      -e R209_SENDER_UNTIL -e R209_FALLBACK_SECONDS)
 args=()
 if (( R28_SLOT > 1 )); then

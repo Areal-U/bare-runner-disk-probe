@@ -23,14 +23,17 @@ INPUTS = (
     (packages, 'bare-apt-packages', None, None, 'untagged-808bb8415d5be0893998',
      'Bare 2.0.9 — verified Ubuntu build package set (private staging)'),
 )
-REFS = {'verify-checkpoint': 'refs/heads/bare-209-source-restore-20261130', 'build-apk': 'refs/heads/bare-coexist-v2.0.9'}
+REFS = {'verify-checkpoint': 'refs/heads/bare-209-s2-apt-recovery-20261201', 'build-apk': 'refs/heads/bare-coexist-v2.0.9'}
 
 
 def scope(mode, env=os.environ):
     from precompile_cold import parse_selector
     ref = REFS[mode]
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_bytes())
-    b.require(event['inputs']['mode'] == mode and parse_selector(event['inputs'].get('resume')) == parent.SELECTOR and
+    selector = parse_selector(event['inputs'].get('resume'))
+    retained = parent.pinned(selector.get('origin_run')) if isinstance(selector, dict) else None
+    b.require(retained is not None and selector == retained.SELECTOR, 'Unreviewed Ubuntu input checkpoint')
+    b.require(event['inputs']['mode'] == mode and
               event['repository']['id'] == 1450926240 and (event['sender']['id'], event['sender']['login']) == (292261483, 'Areal-U') and
               env['GITHUB_REPOSITORY'] == b.REPO and env['GITHUB_ACTOR'] == 'Areal-U' and env['GITHUB_REF'] == ref and
               env['GITHUB_WORKFLOW_REF'] == f'{b.REPO}/.github/workflows/bare-checkpoint-transfer.yml@{ref}' and
@@ -39,13 +42,13 @@ def scope(mode, env=os.environ):
               env['GITHUB_SHA'] == env['R28_HEAD_SHA'] and env['R209_GENESIS'] == parent.GENESIS, 'Foreign Ubuntu input request')
     parent.verify_checkout(env['GITHUB_SHA'])
     n = int(env['R28_SLOT'])
-    if n == 2:
-        b.require(env['R28_PARENT_RUN'] == str(parent.RUN) and env['R28_PARENT_MANIFEST'] == str(parent.MANIFEST) and
-                  env['R28_PARENT_MANIFEST_SHA'] == parent.MANIFEST_SHA and env['R28_PARENT_SHA'] == parent.SHA and
-                  env['R28_PARENT_IDENTITY'] == parent.IDENTITY, 'Different initial Ubuntu input parent')
+    if n == retained.ORDINAL + 1:
+        b.require(env['R28_PARENT_RUN'] == str(retained.RUN) and env['R28_PARENT_MANIFEST'] == str(retained.MANIFEST) and
+                  env['R28_PARENT_MANIFEST_SHA'] == retained.MANIFEST_SHA and env['R28_PARENT_SHA'] == retained.SHA and
+                  env['R28_PARENT_IDENTITY'] == retained.IDENTITY, 'Different initial Ubuntu input parent')
     else:
         # The ordinary bridge independently verifies the same-run manifest and its receipt before issuing.
-        b.require(mode == 'build-apk' and 3 <= n <= 99 and env['R28_PARENT_RUN'] == '' and
+        b.require(mode == 'build-apk' and retained.ORDINAL + 2 <= n <= 99 and env['R28_PARENT_RUN'] == '' and
                   re.fullmatch(r'[1-9][0-9]*', env['R28_PARENT_MANIFEST']) and b.sha(env['R28_PARENT_MANIFEST_SHA']) and
                   b.sha(env['R28_PARENT_SHA']) and b.sha(env['R28_PARENT_IDENTITY']), 'Different subsequent Ubuntu input parent')
     return {'run': int(env['GITHUB_RUN_ID']), 'head': env['GITHUB_SHA'], 'attempt': 1, 'ordinal': n,
