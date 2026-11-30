@@ -1,5 +1,4 @@
-"""Read the one frozen S1 across an admission-only change to the 2.0.9 workflow."""
-import ast
+"""Bind the one frozen S1 to its reviewed checkpoint consumers."""
 import hashlib
 import json
 from pathlib import Path
@@ -20,20 +19,10 @@ CLAIM_SHA = 'abd80020ec4239d192299e83d9a1d0dbfa81d7b683efbd8e5269e59cbc71739a'
 SELECTOR = {'origin_run': RUN, 'ordinal': 1, 'manifest_id': MANIFEST, 'manifest_sha': MANIFEST_SHA}
 ROOT = Path(__file__).resolve().parents[2]
 
-# The regular slot, actual build inputs, compiler, packer, restore checks and
-# terminal QC stay in the old tree. The paths below identify the separately
-# reviewed admission change. Preserve the rest of the two shared modules too.
-ADMISSION_PATHS = {
-    '.github/workflows/bare-checkpoint-transfer.yml',
-    'preflight209/campaign.py', 'preflight209/owner.py', 'preflight28/bridge/normal.py',
-    'preflight28/bridge/s1_209_parent.py', 'preflight209/private_receipt.py',
-    'preflight209/private_restore_trial.py', 'preflight209/test_private_continuation.py',
-}
-SHARED_MODULES = {
-    'preflight28/bridge/normal.py': {'parent_read_run', 'get_manifest', 'acquire'},
-    'preflight209/owner.py': {'parent_run'},
-}
+# These two Git trees are the original producer and the first reviewed reader.
+PRIOR_TREES = {'997e8d397ec7aa64d74a7061a49cb1173cfe7ea4', '09536b61762eac13b2dd27918a0b739a41b744e3'}
 COMPATIBLE_TREE = '48f9051c27874eebe329f233e3786d8011de19f45da9982a959889ebe6ebbdd9'
+REVIEWED_RESTORE = 'b5ed8d1b621d421458a4f620338a0820dbf08a5971952f54cc3529cf0d5848a6'
 
 
 def require(ok, message):
@@ -41,49 +30,34 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def compatible_tree(head):
-    def git(*args):
-        return subprocess.check_output(['git', '-C', str(ROOT), *args])
-
-    entries = git('ls-tree', '--full-tree', '-r', '-z', head).split(b'\0')
+def restore_tree_digest(head):
+    """Hash the complete Git tree, normalizing only this digest's own literal."""
+    listing = subprocess.check_output(['git', '-C', str(ROOT), 'ls-tree', '-rz', '--full-tree', head])
     h = hashlib.sha256()
-    for entry in entries:
+    seen = False
+    for entry in listing.split(b'\0'):
         if not entry:
             continue
-        attrs, raw_path = entry.split(b'\t', 1)
-        path = raw_path.decode('utf-8')
-        if path not in ADMISSION_PATHS:
-            h.update(entry + b'\0')
-            continue
-        if path not in SHARED_MODULES and path not in {
-                '.github/workflows/bare-checkpoint-transfer.yml', 'preflight209/campaign.py'}:
-            continue
-        mode, kind, oid = attrs.split()
-        require((mode, kind) == (b'100644', b'blob'), 'Changed campaign file mode or type')
-        source = git('cat-file', 'blob', oid).decode('utf-8')
-        if path == '.github/workflows/bare-checkpoint-transfer.yml':
-            # Only the trial-mode tags on slot01 and result may differ. Preserve
-            # every ordinary slot input, dependency, and the terminal checker.
-            anchor = '\n  slot01:\n'
-            require(source.count(anchor) == 1, 'Missing or ambiguous production slot chain')
-            tail = source.split(anchor)[1]
-            tail = tail.removeprefix("    if: ${{ inputs.mode == 'build-apk' }}\n")
-            tail = tail.replace("    if: ${{ always() && inputs.mode == 'build-apk' }}\n",
-                                "    if: ${{ always() }}\n", 1)
-            h.update(raw_path + b'\0' + tail.encode('utf-8') + b'\0')
-        elif path == 'preflight209/campaign.py':
-            anchor = '\ndef certify():\n'
-            require(source.count(anchor) == 1, 'Missing or ambiguous final acceptance function')
-            h.update(raw_path + b'\0' + source.split(anchor)[1].encode('utf-8') + b'\0')
-        else:
-            lines = source.splitlines(keepends=True)
-            for node in ast.parse(source).body:
-                is_parent_reader = isinstance(node, ast.FunctionDef) and node.name in SHARED_MODULES[path]
-                is_import = isinstance(node, ast.Import) and ast.get_source_segment(source, node) == 'import s1_209_parent'
-                if is_parent_reader or is_import:
-                    lines[node.lineno-1:node.end_lineno] = [''] * (node.end_lineno - node.lineno + 1)
-            h.update(raw_path + b'\0' + ''.join(lines).encode('utf-8') + b'\0')
+        attrs, path = entry.split(b'\t', 1)
+        if path == b'preflight28/bridge/s1_209_parent.py':
+            mode, kind, oid = attrs.split()
+            require(not seen and (mode, kind) == (b'100644', b'blob'), 'Invalid continuation verifier')
+            contents = subprocess.check_output(['git', '-C', str(ROOT), 'cat-file', 'blob', oid.decode('ascii')])
+            pattern = rb"(?m)^REVIEWED_RESTORE = '[0-9a-f]{64}'$"
+            contents, count = re.subn(pattern, b"REVIEWED_RESTORE = '<digest>'", contents)
+            require(count == 1, 'Expected exactly one continuation digest')
+            attrs = mode + b' ' + kind + b' sha256:' + hashlib.sha256(contents).hexdigest().encode('ascii')
+            seen = True
+        h.update(attrs + b'\t' + path + b'\0')
+    require(seen, 'Missing continuation verifier')
     return h.hexdigest()
+
+
+def compatible_tree(head):
+    tree = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', head+'^{tree}'], text=True).strip()
+    if tree in PRIOR_TREES or restore_tree_digest(head) == REVIEWED_RESTORE:
+        return COMPATIBLE_TREE
+    return None
 
 
 def verify_checkout(head):
