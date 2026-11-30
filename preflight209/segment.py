@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'preflight28/graph')]
+import depot_marker
 import input_state
 import build_trial
 import graph
@@ -58,6 +59,7 @@ def prepare(record_path, *, command=('autoninja',)):
         # The immutable predecessor is still independently readable in the
         # owner's Draft. Reclaim its local compressed copy before compiling.
         (WORK/'parent.tar.zst').unlink()
+        depot_marker.restore_s1_marker(SRC, accepted['inputs'])
         result = input_state.restore(STATE/'inputs.gz')
         print('restore_input_verification', json.dumps(result), flush=True)
         require(result['skipped'] == 0, 'Source snapshot differs from accepted parent')
