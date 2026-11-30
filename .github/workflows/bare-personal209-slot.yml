@@ -222,6 +222,12 @@ jobs:
         set -euo pipefail
         python3 preflight209/checkpoint_packets.py stage-tools
         python3 preflight209/checkpoint_send.py preflight
+    - name: Restore the six pinned public Ubuntu packages
+      if: ${{ !inputs.relay_trial }}
+      timeout-minutes: 4
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I preflight209/read_six_pack.py
     - name: Prepare pinned Chromium, official patches, tools and Personal resources
       timeout-minutes: 80
       if: ${{ !inputs.relay_trial }}
