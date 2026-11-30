@@ -17,12 +17,15 @@ GENESIS = '6e663c1c38ae4dc14987b1086d24472e87adcdc5211f93eefeca2cbf8cdd9612'
 CLAIM = 810230245
 CLAIM_SHA = 'abd80020ec4239d192299e83d9a1d0dbfa81d7b683efbd8e5269e59cbc71739a'
 SELECTOR = {'origin_run': RUN, 'ordinal': 1, 'manifest_id': MANIFEST, 'manifest_sha': MANIFEST_SHA}
+ORDINAL = 1
+REMAINING = 50282
+CLAIM_NAME = 'bare-personal-209-after-46174169378-claim.json'
 ROOT = Path(__file__).resolve().parents[2]
 
 # These two Git trees are the original producer and the first reviewed reader.
 PRIOR_TREES = {'997e8d397ec7aa64d74a7061a49cb1173cfe7ea4', '09536b61762eac13b2dd27918a0b739a41b744e3'}
 COMPATIBLE_TREE = '48f9051c27874eebe329f233e3786d8011de19f45da9982a959889ebe6ebbdd9'
-REVIEWED_RESTORE = 'ffa1337cb67683746ff351020abf284737d8b0656fbc2b163759df3e2572d594'
+REVIEWED_RESTORE = 'a588e38bebfa72fc1d6faa8a787536b1a6c56106f4e7544dd14e0d8c9ddf3f67'
 
 
 def require(ok, message):
@@ -68,6 +71,9 @@ def verify_checkout(head):
 
 
 def expected_head(origin, ordinal, head, manifest_id, manifest_sha):
+    import s2_209_parent
+    if origin == s2_209_parent.RUN and head != s2_209_parent.HEAD:
+        return s2_209_parent.expected_head(origin, ordinal, head, manifest_id, manifest_sha)
     if origin != RUN or head == HEAD:
         return head
     require((ordinal, manifest_id, manifest_sha) == (1, MANIFEST, MANIFEST_SHA),
@@ -77,6 +83,9 @@ def expected_head(origin, ordinal, head, manifest_id, manifest_sha):
 
 
 def verify_manifest(record):
+    import s2_209_parent
+    if record.get('run') == s2_209_parent.RUN:
+        return s2_209_parent.verify_manifest(record)
     # The descriptor carries the parsed object. Its canonical bytes must still
     # represent the original downloaded document on the ordinary compiler VM.
     canonical = json.dumps(record, sort_keys=True, separators=(',', ':')).encode('ascii')
@@ -84,3 +93,13 @@ def verify_manifest(record):
             record['parts'] == [{'id': PART, 'name': f'r209-{RUN}-a1-s01-p00', 'bytes': SIZE, 'sha256': SHA}]
             and record['sha256'] == SHA and record['identity'] == IDENTITY and record['producer_sha'] == HEAD,
             'Retained S1 descriptor or archive identity differs from the original manifest')
+
+
+def pinned(origin):
+    import sys
+    import s2_209_parent
+    if origin == RUN:
+        return sys.modules[__name__]
+    if origin == s2_209_parent.RUN:
+        return s2_209_parent
+    return None

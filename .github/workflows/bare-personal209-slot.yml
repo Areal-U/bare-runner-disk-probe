@@ -53,7 +53,7 @@ name: Bare Personal 2.0.9 physical interval
         value: ${{ jobs.certify.outputs.artifact }}
 permissions: {}
 env:
-  R209_APT_SCOPED: ${{ !inputs.relay_trial && github.event.inputs.mode == 'build-apk' && github.event.inputs.resume != '' && fromJSON(github.event.inputs.resume).origin_run == 46321411129 }}
+  R209_APT_SCOPED: ${{ !inputs.relay_trial && github.event.inputs.mode == 'build-apk' && github.event.inputs.resume != '' && (fromJSON(github.event.inputs.resume).origin_run == 46321411129 || fromJSON(github.event.inputs.resume).origin_run == 46391299493) }}
   R209_RELAY_TRIAL: ${{ inputs.relay_trial }}
   BARE_GENERATION: 2.0.9
   R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}

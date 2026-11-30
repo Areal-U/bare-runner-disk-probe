@@ -27,11 +27,12 @@ MANIFEST_SHA = '0bfd26b76084fe562202b180d13f613bbff7ea669f4e45c771cadb967ba1743c
 PART_SHA = '0d379ba57c45399b848e0e2b87f450a7dbeb1729a8d8b699427eed65af8f290d'
 PART_BYTES = 1258776866
 SELECTOR = dict(origin_run=ORIGIN, ordinal=1, manifest_id=MANIFEST, manifest_sha=MANIFEST_SHA)
+ORDINAL = 1
 STEM = 'r209-46321411129-a1-s01-'
 ASSETS = ((MANIFEST, STEM+'manifest.json', 818, MANIFEST_SHA), (PART, STEM+'p00', PART_BYTES, PART_SHA))
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
 JOB = 'Verify original private checkpoint receipt'
-REFS = {'build-apk':'refs/heads/bare-coexist-v2.0.9', 'verify-checkpoint':'refs/heads/bare-209-source-restore-20261130'}
+REFS = {'build-apk':'refs/heads/bare-coexist-v2.0.9', 'verify-checkpoint':'refs/heads/bare-209-s2-apt-recovery-20261201'}
 MAX_WAIT = 70 * 60
 FRESH = 10 * 60
 
@@ -125,7 +126,7 @@ def snapshot(api):
     require(generation['owner_id'] == 292261483, 'Unexpected release author')
     prefix = f'r209-{ORIGIN}-a1-s'
     later = re.compile(re.escape(prefix)+r'(\d{2})-manifest\.json(?:-retry1)?')
-    require(not any(int(m[1]) > 1 for row in release['assets'] if (m:=later.fullmatch(row['name']))),
+    require(not any(int(m[1]) > ORDINAL for row in release['assets'] if (m:=later.fullmatch(row['name']))),
             'Origin has a later private checkpoint')
     rows = [api.asset_info(release, name, size, digest, aid) for aid,name,size,digest in ASSETS]
     keys = ('id','name','size','digest','state','created_at','updated_at','browser_download_url')
@@ -142,7 +143,7 @@ def manifest(api):
     require(len(data) == 818 and hashlib.sha256(data).hexdigest() == MANIFEST_SHA,
             'Retained manifest bytes differ')
     doc = json.loads(data)
-    require(doc['run'] == ORIGIN and doc['attempt'] == doc['ordinal'] == 1 and doc['producer_sha'] == HEAD and
+    require(doc['run'] == ORIGIN and doc['attempt'] == 1 and doc['ordinal'] == ORDINAL and doc['producer_sha'] == HEAD and
             doc['next_has_headroom'] is True and doc['sha256'] == PART_SHA and
             doc['bytes'] == PART_BYTES and doc['parts'] == [
                 dict(id=PART, name=STEM+'p00', sha256=PART_SHA, bytes=PART_BYTES)],
@@ -232,6 +233,20 @@ def accept(api, selector, serialized):
     return doc
 
 
+def configure(selector):
+    """Select one immutable contract before producing or consuming a receipt."""
+    import s1_209_parent
+    selected = s1_209_parent.pinned(selector.get('origin_run')) if isinstance(selector, dict) else None
+    require(selected is not None and selector == selected.SELECTOR, 'Unreviewed private receipt checkpoint')
+    global ORIGIN, HEAD, MANIFEST, PART, MANIFEST_SHA, PART_SHA, PART_BYTES, SELECTOR, STEM, ASSETS, ORDINAL
+    ORIGIN, HEAD, MANIFEST, PART = selected.RUN, selected.HEAD, selected.MANIFEST, selected.PART
+    MANIFEST_SHA, PART_SHA, PART_BYTES = selected.MANIFEST_SHA, selected.SHA, selected.SIZE
+    SELECTOR, ORDINAL = selected.SELECTOR, selected.ORDINAL
+    STEM = f'r209-{ORIGIN}-a1-s{ORDINAL:02}-'
+    ASSETS = ((MANIFEST, STEM+'manifest.json', 818, MANIFEST_SHA), (PART, STEM+'p00', PART_BYTES, PART_SHA))
+
+
 if __name__ == '__main__':
+    configure(json.loads(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())['inputs']['resume']))
     certificate = produce(normal.b.auth_api())
     normal.b.output(receipt=encode(certificate))

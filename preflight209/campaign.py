@@ -24,12 +24,15 @@ def start():
     raw = os.environ.get('R209_RESUME','')
     first = dict(ordinal=1, parent=genesis, parent_identity=genesis, origin='', manifest='', manifest_sha='')
     v = parse_selector(raw)
-    require(not trial or v == private_receipt.SELECTOR, 'Verification requires the exact retained parent')
+    retained = n.s1_209_parent.pinned(v.get('origin_run')) if isinstance(v, dict) else None
+    exact = retained is not None and v == retained.SELECTOR
+    require(not trial or exact, 'Verification requires the exact retained parent')
     if v and 'kind' not in v:
         i = v['ordinal']
         os.environ.update(R28_PARENT_RUN=str(v['origin_run']), R28_SLOT=str(i+1))
         origin = n.parent_read_run(v)
-        if v == private_receipt.SELECTOR:
+        if exact:
+            private_receipt.configure(v)
             m = private_receipt.accept(n.b.auth_api(), v, os.environ.get('R209_CHECKPOINT_RECEIPT', ''))
         else:
             m = verify_regular_parent(v, i, origin)

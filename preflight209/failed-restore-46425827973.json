@@ -1,0 +1,170 @@
+{
+  "run": {
+    "id": 46425827973,
+    "head_branch": "bare-coexist-v2.0.9",
+    "head_sha": "888760c941e32de210217a6cf5efba6e61f12f61",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "event": "workflow_dispatch",
+    "path": ".github/workflows/bare-checkpoint-transfer.yml",
+    "created_at": "2026-11-30T13:11:07Z",
+    "updated_at": "2026-11-30T14:06:39Z"
+  },
+  "tree": "f5157808538ff466ffde648f1714d7f03c335db8",
+  "jobs": [
+    {
+      "id": 141872413852,
+      "name": "Verify original private checkpoint receipt",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141872478185,
+      "name": "Verify new generation and bind owner registration",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141872978524,
+      "name": "slot01 / Check owner lease, retention and free storage before interval",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141872981152,
+      "name": "Verify source inputs and Siso frontier on an independent runner",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141873145794,
+      "name": "slot01 / Receive private checkpoint slot 3",
+      "conclusion": "success",
+      "failed_steps": []
+    },
+    {
+      "id": 141873145976,
+      "name": "slot01 / Compile APK slot 3",
+      "conclusion": "failure",
+      "failed_steps": [
+        [
+          16,
+          "Prepare pinned Chromium, official patches, tools and Personal resources"
+        ]
+      ]
+    },
+    {
+      "id": 141905308627,
+      "name": "slot01 / Recover original owner ciphertext from exact cache",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905526401,
+      "name": "slot01 / Certify exact private result",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905529163,
+      "name": "slot03",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905529173,
+      "name": "slot02",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905530909,
+      "name": "slot04",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905531080,
+      "name": "slot05",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905531173,
+      "name": "slot06",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905532618,
+      "name": "slot07",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905533891,
+      "name": "slot08",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905535606,
+      "name": "slot09",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905535868,
+      "name": "Check terminal certificate",
+      "conclusion": "failure",
+      "failed_steps": [
+        [
+          2,
+          "Require one recovered encrypted terminal and no failed slot"
+        ]
+      ]
+    },
+    {
+      "id": 141905535975,
+      "name": "slot10",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905536644,
+      "name": "slot11",
+      "conclusion": "skipped",
+      "failed_steps": []
+    },
+    {
+      "id": 141905538054,
+      "name": "slot12",
+      "conclusion": "skipped",
+      "failed_steps": []
+    }
+  ],
+  "artifacts": [
+    {
+      "id": 15386738184,
+      "name": "r209-46425827973-a1-s03-outcome",
+      "size_in_bytes": 536,
+      "digest": "sha256:7f0e346e7339f2d61020c0e702701de72fb9b87aee2f88fbf6d79d44a622fcde",
+      "expires_at": "2026-12-01T14:05:58Z"
+    },
+    {
+      "id": 15382805009,
+      "name": "r209-46425827973-a1-s03-key",
+      "size_in_bytes": 2285,
+      "digest": "sha256:0545bfd8f51fa417f3e08f0829f7e78043253f2414318cf03a462b0c4fb4bb48",
+      "expires_at": "2026-12-01T13:14:38Z"
+    },
+    {
+      "id": 15381112504,
+      "name": "r209-46425827973-a1-s03-descriptor",
+      "size_in_bytes": 12115,
+      "digest": "sha256:0d6fcb71f79a5b28ee6864891b8bd958789b5ec38cefc00fa958c85a1984ef75",
+      "expires_at": "2026-12-01T13:15:09Z"
+    }
+  ]
+}
