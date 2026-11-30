@@ -1,0 +1,51 @@
+name: Verify six fixed Ubuntu packages
+on:
+  push:
+    branches: [bare-209-six-packages-20261130]
+    paths: [.github/workflows/bare-209-six-packages.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e433fac19ceb5923bbcb8fbfd59e246a0e3c0dca
+          persist-credentials: false
+      - name: Run the production six-package acquisition
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'HEAD^{tree}')" = bcbb02a3d70dce91c1315352e8872ba197b1a5df
+          python3 preflight28/transport/normal_deps.py
+      - name: Compare each downloaded file with its recorded size and SHA
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "verified-six"
+          receipts = json.loads((root / "receipts.json").read_bytes())
+          if len(receipts) != 6:
+              raise ValueError("Expected six package receipts")
+          valid = 0
+          total = 0
+          for path, row in sorted(receipts.items()):
+              package = root / Path(path).name
+              if not package.is_file():
+                  print("Missing:", package.name, flush=True)
+                  continue
+              size = package.stat().st_size
+              digest = hashlib.sha256(package.read_bytes()).hexdigest()
+              print(package.name, size, digest, flush=True)
+              if (size, digest) == (row["bytes"], row["sha256"]):
+                  valid += 1
+                  total += size
+          print("Verified packages:", valid, "bytes:", total)
+          if (valid, total) != (6, 12538686):
+              raise ValueError("Incomplete package receipt")
+          PY
