@@ -43,7 +43,7 @@ chmod -R a+rX exchange/r209
 
 # Re-read the six older packages from their authenticated published sources. The
 # remainder is selected by the current Chromium package resolver, not an old list.
-python3 "$repo/preflight28/transport/normal_deps.py"
+python3 "$repo/preflight209/normal_six.py"
 install -d -m 0755 exchange/verified-six
 install -m 0644 "$RUNNER_TEMP"/verified-six/{*.deb,receipts.json,receive_six.py} exchange/verified-six/
 python3 -I "$repo/preflight209/builder_environment.py" installer \
