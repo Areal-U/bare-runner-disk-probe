@@ -15,6 +15,7 @@ import bridge as b
 import frames
 import storage_admission as storage
 import r30_parent
+import s1_209_parent
 import owner_recovery
 from verify_payload import check as verify_payload
 
@@ -76,7 +77,7 @@ def private_stem(number=None, *, run_id=None):
     return "trial-" + name
 
 
-def parent_read_run():
+def parent_read_run(selector=None):
     """A replacement may read its admitted predecessor. All output names stay local."""
     current = b.env_int("GITHUB_RUN_ID")
     origin = os.environ.get("R28_PARENT_RUN", "")
@@ -88,7 +89,20 @@ def parent_read_run():
         # lease/bind additionally validates the new ticket/claim; the manifest
         # must independently match this exact old run, slot, CI SHA and schema.
         result = b.api_json(f"/repos/{b.REPO}/actions/runs/{origin}")
-        b.require(result["status"] == "completed" and result["head_sha"] == os.environ["GITHUB_SHA"]
+        head = os.environ["GITHUB_SHA"]
+        if int(origin) == s1_209_parent.RUN and head != s1_209_parent.HEAD:
+            if selector is None:
+                selector = dict(origin_run=int(origin), ordinal=slot()-1,
+                                manifest_id=b.env_int("R28_PARENT_MANIFEST"),
+                                manifest_sha=os.environ["R28_PARENT_MANIFEST_SHA"])
+            b.require(selector == s1_209_parent.SELECTOR and slot() == 2,
+                      "Migrated parent selector does not identify the retained first slot")
+            head = s1_209_parent.expected_head(int(origin), selector['ordinal'], head,
+                                               selector['manifest_id'], selector['manifest_sha'])
+            b.require(result["id"] == int(origin) and result["conclusion"] == "failure"
+                      and result["repository"]["id"] == result["head_repository"]["id"] == 1450926240,
+                      "Unexpected retained checkpoint producer")
+        b.require(result["status"] == "completed" and result["head_sha"] == head
                   and result["head_branch"] == "bare-coexist-v2.0.9" and result["run_attempt"] == 1
                   and result["path"] == ".github/workflows/bare-checkpoint-transfer.yml"
                   and result["event"] == "workflow_dispatch", "Recovery origin is active or mismatched")
@@ -318,9 +332,14 @@ def get_manifest(mid, expected_sha, number, *, run_id=None):
     buf=io.BytesIO()
     api.download(mid,row["size"],expected_sha,buf)
     m=json.loads(buf.getvalue())
+    head = r30_parent.PRODUCER if migrated else os.environ["R28_HEAD_SHA"]
+    if R209:
+        head = s1_209_parent.expected_head(run, number, head, mid, expected_sha)
+        if head != os.environ["R28_HEAD_SHA"]:
+            s1_209_parent.verify_manifest(m)
     b.require(m["schema"]==SCHEMA and m["key"]==expected_key and m["ordinal"]==number
               and m["run"]==run and m["attempt"]==1 and
-              m["producer_sha"]==(r30_parent.PRODUCER if migrated else os.environ["R28_HEAD_SHA"]) and sha_check(m["sha256"]) and
+              m["producer_sha"]==head and sha_check(m["sha256"]) and
               sha_check(m["identity"]) and sha_check(m["proof_sha"]) and 0<m["bytes"]<=b.CAP
               and 0<len(m["parts"])<=2 and sum(p["bytes"] for p in m["parts"])==m["bytes"],
               "Invalid generation receipt")
@@ -396,9 +415,15 @@ def acquire():
     if slot()==1:
         b.require(m is None and not rec["endpoints"],"First slot can use only pinned S2")
         return
+    head = r30_parent.PRODUCER if r30_parent.authorized(os.environ) else os.environ["R28_HEAD_SHA"]
+    if R209:
+        head = s1_209_parent.expected_head(parent_run, slot()-1, head,
+                                           b.env_int("R28_PARENT_MANIFEST"), os.environ["R28_PARENT_MANIFEST_SHA"])
+        if head != os.environ["R28_HEAD_SHA"]:
+            s1_209_parent.verify_manifest(m)
     b.require(m["run"]==parent_run and m["attempt"]==1 and m["ordinal"]==slot()-1 and
               m["key"]==logical(slot()-1,run_id=parent_run) and
-              m["producer_sha"]==(r30_parent.PRODUCER if r30_parent.authorized(os.environ) else os.environ["R28_HEAD_SHA"]) and
+              m["producer_sha"]==head and
               m["sha256"]==rec["parent_sha"] and m["identity"]==rec["parent_identity"] and
               rec["source_manifest_id"]==b.env_int("R28_PARENT_MANIFEST") and
               rec["source_manifest_sha"]==os.environ["R28_PARENT_MANIFEST_SHA"] and

@@ -8,6 +8,7 @@ run-name: Bare Personal 2.0.9 ARM64 build
         description: Create the personal ARM64 APK
         options:
         - build-apk
+        - verify-checkpoint
         default: build-apk
       owner_alias_sha:
         description: SHA-256 of the owner-observed Draft tag after saving this ticket
@@ -30,7 +31,38 @@ concurrency:
   group: bare-personal-209-production
   cancel-in-progress: false
 jobs:
+  checkpoint-privacy:
+    name: Verify original private checkpoint receipt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    permissions:
+      contents: write
+      actions: read
+    env:
+      VERIFY_ORIGINAL: ${{ inputs.resume != '' && fromJSON(inputs.resume).origin_run == 46321411129 }}
+      BARE_GENERATION: 2.0.9
+      R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
+    outputs:
+      receipt: ${{ steps.check.outputs.receipt }}
+    steps:
+    - name: Select the existing admission for other inputs
+      if: env.VERIFY_ORIGINAL != 'true'
+      run: echo 'This input uses its regular admission checks.'
+    - if: env.VERIFY_ORIGINAL == 'true'
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - if: env.VERIFY_ORIGINAL == 'true'
+      run: python3 preflight28/transport/prepare.py tools
+    - id: check
+      if: env.VERIFY_ORIGINAL == 'true'
+      name: Read both private objects and verify all anonymous download routes
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 preflight209/private_receipt.py
   admit:
+    needs: checkpoint-privacy
     name: Verify new generation and bind owner registration
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -61,15 +93,56 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         R209_RESUME: ${{ inputs.resume }}
+        R209_MODE: ${{ inputs.mode }}
+        R209_CHECKPOINT_RECEIPT: ${{ needs.checkpoint-privacy.outputs.receipt }}
       run: python3 preflight209/campaign.py start
     - name: Bind the independently registered private destination
+      if: ${{ inputs.mode == 'build-apk' }}
       env:
         GH_TOKEN: ${{ github.token }}
         TICKET: ${{ inputs.ticket_id }}
         TICKET_SHA: ${{ inputs.ticket_sha }}
         R209_GENESIS: ${{ steps.source.outputs.genesis }}
       run: python3 preflight209/owner.py bind --ticket-id "$TICKET" --ticket-sha "$TICKET_SHA" --genesis "$R209_GENESIS"
+  verify-restore:
+    name: Restore exact original checkpoint on an independent runner
+    needs: admit
+    if: ${{ inputs.mode == 'verify-checkpoint' && github.ref == 'refs/heads/bare-209-private-receipt-20261130' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+    env:
+      BARE_GENERATION: 2.0.9
+      R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
+      R28_HEAD_SHA: ${{ github.sha }}
+      R28_SLOT: ${{ needs.admit.outputs.ordinal }}
+      R28_PARENT_RUN: ${{ needs.admit.outputs.origin }}
+      R28_PARENT_MANIFEST: ${{ needs.admit.outputs.manifest }}
+      R28_PARENT_MANIFEST_SHA: ${{ needs.admit.outputs.manifest_sha }}
+      R28_PARENT_SHA: ${{ needs.admit.outputs.parent }}
+      R28_PARENT_IDENTITY: ${{ needs.admit.outputs.parent_identity }}
+      R209_GENESIS: ${{ needs.admit.outputs.genesis }}
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - run: python3 preflight28/transport/prepare.py tools
+    - name: Reserve space on this disposable restore runner when needed
+      run: |
+        if ! python3 -c 'import os,shutil,sys; sys.exit(shutil.disk_usage(os.environ["RUNNER_TEMP"]).free < 1258776866 + 20*1024**3)'; then
+          bash preflight28/bridge/host_space.sh
+        fi
+    - name: Read the same generation and its original claim
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 preflight209/private_restore_trial.py fetch
+    - name: Restore and validate all retained outputs and the saved frontier
+      run: python3 preflight209/private_restore_trial.py restore
   slot01:
+    if: ${{ inputs.mode == 'build-apk' }}
     needs: admit
     permissions:
       contents: write
@@ -322,7 +395,7 @@ jobs:
     - slot10
     - slot11
     - slot12
-    if: ${{ always() }}
+    if: ${{ always() && inputs.mode == 'build-apk' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     permissions: {}
