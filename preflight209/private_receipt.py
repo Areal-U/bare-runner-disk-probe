@@ -31,7 +31,7 @@ STEM = 'r209-46321411129-a1-s01-'
 ASSETS = ((MANIFEST, STEM+'manifest.json', 818, MANIFEST_SHA), (PART, STEM+'p00', PART_BYTES, PART_SHA))
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
 JOB = 'Verify original private checkpoint receipt'
-REFS = {'build-apk':'refs/heads/bare-coexist-v2.0.9', 'verify-checkpoint':'refs/heads/bare-209-private-receipt-20261130'}
+REFS = {'build-apk':'refs/heads/bare-coexist-v2.0.9', 'verify-checkpoint':'refs/heads/bare-209-source-restore-20261130'}
 MAX_WAIT = 70 * 60
 FRESH = 10 * 60
 

@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'preflight28/graph')]
+import depot_marker
 import input_state
 import build_trial
 import graph
@@ -44,6 +45,30 @@ def adjust_git_inputs():
     return heads
 
 
+def verify_frontier(current, saved):
+    if encode(current) == saved:
+        return
+    previous = retained209.group_map(json.loads(saved))
+    actual = retained209.group_map(current)
+    added = actual.keys() - previous.keys()
+    missing = previous.keys() - actual.keys()
+    changed = {key for key in actual.keys() & previous.keys() if actual[key] != previous[key]}
+    report = {'saved':len(previous), 'current':len(actual)}
+    for label, keys in (('missing', missing), ('added', added), ('changed', changed)):
+        examples = []
+        for key in sorted(keys)[:3]:
+            output = key[0] if re.fullmatch(r'[a-zA-Z0-9_./+@=-]{1,240}', key[0]) else '<other>'
+            example = {'first_output':output, 'outputs':len(key)}
+            for source, edges in (('saved_action', previous), ('current_action', actual)):
+                if key in edges:
+                    action = edges[key]
+                    example[source] = action if re.fullmatch(r'[a-zA-Z0-9_./+-]{0,64}', action) else '<other>'
+            examples.append(example)
+        report[label] = {'count':len(keys), 'examples':examples}
+    print('R209_FRONTIER_DIFFERENCE ' + json.dumps(report, sort_keys=True), flush=True)
+    raise ValueError('Fresh runner APK plan differs from accepted parent')
+
+
 def prepare(record_path, *, command=('autoninja',)):
     require(Path.cwd() == SRC and not OUT.exists(), 'Source root or fresh output differs')
     heads = adjust_git_inputs()
@@ -58,6 +83,7 @@ def prepare(record_path, *, command=('autoninja',)):
         # The immutable predecessor is still independently readable in the
         # owner's Draft. Reclaim its local compressed copy before compiling.
         (WORK/'parent.tar.zst').unlink()
+        depot_marker.restore_s1_marker(SRC, accepted['inputs'])
         result = input_state.restore(STATE/'inputs.gz')
         print('restore_input_verification', json.dumps(result), flush=True)
         require(result['skipped'] == 0, 'Source snapshot differs from accepted parent')
@@ -75,9 +101,9 @@ def prepare(record_path, *, command=('autoninja',)):
         (STATE/'git-heads.json').write_bytes(encode(heads))
         print('cold_source_snapshot', input_state.record(STATE/'inputs.gz'), flush=True)
     before = plan(command)
-    require(before, 'APK already present or no scheduled real target')
     if record_path:
-        require(encode(before) == (STATE/'frontier.json').read_bytes(), 'Fresh runner APK plan differs from accepted parent')
+        verify_frontier(before, (STATE/'frontier.json').read_bytes())
+    require(before, 'APK already present or no scheduled real target')
     (WORK/'before.json').write_bytes(encode(before))
     (WORK/'graph').write_text(graph.fixed_graph(OUT))
     print('R209_COMPILE_ADMITTED remaining=' + str(len(before)), flush=True)

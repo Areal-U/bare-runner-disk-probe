@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 
 
@@ -28,16 +29,26 @@ def dockerfile(source):
         raise ValueError("Different upstream Dockerfile")
     source = replace_once(source, "FROM --platform=linux/amd64 ubuntu:22.04",
                           "FROM --platform=linux/amd64 " + IMAGE)
-    options = "-o Acquire::Retries=3 -o Acquire::https::CAInfo=/tmp/bare-ci-apt-ca.pem"
     install = "RUN apt-get update " + "\\" + "\n    && apt-get install"
+    offline = os.environ.get("BARE_APT_OFFLINE") == "1"
+    mounts = ""
+    update = "apt-get -o Acquire::Retries=3 -o Acquire::https::CAInfo=/tmp/bare-ci-apt-ca.pem -o APT::Update::Error-Mode=any update"
+    command = "/bin/bash /tmp/bare-bootstrap.sh"
+    if offline:
+        mounts = (
+            "--mount=type=bind,source=bare-bootstrap-debs,target=/tmp/bare-bootstrap-debs "
+            "--mount=type=bind,source=bare-apt-indexes,target=/tmp/bare-apt-indexes "
+            "--mount=type=bind,source=bare-install-apt-indexes.sh,target=/tmp/bare-install-apt-indexes.sh "
+        )
+        update = "/bin/bash /tmp/bare-install-apt-indexes.sh /tmp/bare-apt-indexes amd64"
+        command = "BARE_APT_OFFLINE=1 " + command
     bootstrap = (
         "RUN --mount=type=bind,source=bare-ci-apt-ca.pem,target=/tmp/bare-ci-apt-ca.pem "
         "--mount=type=bind,source=bare-bootstrap.sh,target=/tmp/bare-bootstrap.sh "
-        f"sed -Ei 's@http://(archive|security)\\.ubuntu\\.com/ubuntu/?@{SNAPSHOT}/@g' /etc/apt/sources.list"
+        f"{mounts}sed -Ei 's@http://(archive|security)\\.ubuntu\\.com/ubuntu/?@{SNAPSHOT}/@g' /etc/apt/sources.list"
         f" && grep -qF 'deb {SNAPSHOT}/ jammy-security ' /etc/apt/sources.list"
         f" && grep -qF 'deb {SNAPSHOT}/ jammy-updates ' /etc/apt/sources.list"
-        f" && apt-get {options} -o APT::Update::Error-Mode=any update"
-        " && /bin/bash /tmp/bare-bootstrap.sh"
+        f" && {update} && {command}"
     )
     return replace_once(source, install, bootstrap)
 
@@ -67,6 +78,13 @@ def installer(source):
                           '    if librarian_path(path, record) is not None:\n'
                           '        hosts.append("launchpadlibrarian.net")\n'
                           '    for host in hosts:')
+    # Keep external retrieval available to existing callers. Both normal APK paths
+    # explicitly request the complete saved set, so an absent file is a hard failure.
+    source = replace_once(source, 'def fixed_receipts(staged):',
+                          Path(__file__).with_name("install_saved_package.py").read_text()
+                          + '\n\ndef fixed_receipts(staged):')
+    source = replace_once(source, 'pool.map(acquire,remote)',
+                          'pool.map(acquire_saved if os.environ.get("BARE_APT_OFFLINE") == "1" else acquire,remote)')
     return replace_once(source, '    return records\n',
                         '    canonical = json.dumps(records, sort_keys=True, separators=(",", ":")).encode("ascii")\n'
                         '    actual = sha256(canonical).hexdigest()\n'

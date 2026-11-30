@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Ordinary, read-only compiler VM; only encrypted transfer material leaves it.
 set -euo pipefail
+case "$#:${1:-}" in
+  0:) verify_source=false ;;
+  1:--verify-source-restore)
+    [[ ${GITHUB_JOB:-} == verify-restore && ${GITHUB_REF:-} == refs/heads/bare-209-source-restore-20261130 &&
+       ${R28_SLOT:-} == 2 && ${R28_PARENT_RUN:-} == 46321411129 && -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]]
+    verify_source=true ;;
+  *) exit 2 ;;
+esac
 repo=$PWD
 work=$RUNNER_TEMP/bare-official
 ex=$work/exchange
@@ -12,31 +20,50 @@ cp -R "$repo/preflight28" "$ex/"
 cp "$repo/checkpoint.py" "$repo/build_trial.py" "$repo/preflight28/limits/guard.py" "$ex/"
 chmod -R a+rX "$ex/preflight28"
 chmod a+r "$ex/checkpoint.py" "$ex/build_trial.py" "$ex/guard.py"
-if ! command -v age >/dev/null; then
-  sudo apt-get -qq -o Acquire::Retries=2 update
-  sudo apt-get -qq --no-install-recommends install -y age
-fi
-install -m 0755 "$(command -v age)" "$ex/age"
 export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0 PYTHONDONTWRITEBYTECODE=1
-worker_start=$(cat "$RUNNER_TEMP/bare-probe-start")
-[[ $R209_FALLBACK_SECONDS =~ ^[1-9][0-9]{0,4}$ ]]
-(( R209_FALLBACK_SECONDS >= 15*60 && R209_FALLBACK_SECONDS < 350*60 ))
-[[ $R209_COMPILE_DISK_FLOOR =~ ^[1-9][0-9]{9,11}$ ]]
-(( R209_COMPILE_DISK_FLOOR >= 20*1024**3 ))
-# Both VMs must still exist while the cache confirmation is outstanding.
-worker_cutoff=$(( worker_start + 350*60 ))
-(( R209_SENDER_UNTIL <= worker_cutoff )) || export R209_SENDER_UNTIL=$worker_cutoff
+if [[ $verify_source == false ]]; then
+  if ! command -v age >/dev/null; then
+    sudo apt-get -qq -o Acquire::Retries=2 update
+    sudo apt-get -qq --no-install-recommends install -y age
+  fi
+  install -m 0755 "$(command -v age)" "$ex/age"
+  worker_start=$(cat "$RUNNER_TEMP/bare-probe-start")
+  [[ $R209_FALLBACK_SECONDS =~ ^[1-9][0-9]{0,4}$ ]]
+  (( R209_FALLBACK_SECONDS >= 15*60 && R209_FALLBACK_SECONDS < 350*60 ))
+  [[ $R209_COMPILE_DISK_FLOOR =~ ^[1-9][0-9]{9,11}$ ]]
+  (( R209_COMPILE_DISK_FLOOR >= 20*1024**3 ))
+  # Both VMs must still exist while the cache confirmation is outstanding.
+  worker_cutoff=$(( worker_start + 350*60 ))
+  (( R209_SENDER_UNTIL <= worker_cutoff )) || export R209_SENDER_UNTIL=$worker_cutoff
+fi
 ctx=(docker compose exec -T -w /work/chromium/src -e DEPOT_TOOLS_UPDATE -e DEPOT_TOOLS_METRICS -e PYTHONDONTWRITEBYTECODE
      -e GITHUB_RUN_ID -e R28_SLOT -e R28_HEAD_SHA -e R28_PARENT_SHA -e R209_GENESIS -e R28_COLLECTION_CLAIM
      -e R209_SENDER_UNTIL -e R209_FALLBACK_SECONDS)
 args=()
 if (( R28_SLOT > 1 )); then
-  python3 -c 'import json,sys; json.dump(json.load(open(sys.argv[1]))["source"],sys.stdout)' "$RUNNER_TEMP/r28-normal/input.json" > "$stage/parent.json"
-  mv "$RUNNER_TEMP/r28-normal/checkpoint.tar.zst" "$stage/parent.tar.zst"
+  if [[ $verify_source == true ]]; then
+    mv "$RUNNER_TEMP/r209-restore-trial"/parent.{json,tar.zst} "$stage/"
+  else
+    python3 -c 'import json,sys; json.dump(json.load(open(sys.argv[1]))["source"],sys.stdout)' "$RUNNER_TEMP/r28-normal/input.json" > "$stage/parent.json"
+    mv "$RUNNER_TEMP/r28-normal/checkpoint.tar.zst" "$stage/parent.tar.zst"
+  fi
   args=(--record /exchange/slot209/parent.json)
 fi
 bash "$repo/preflight209/transfer_access.sh" input
-"${ctx[@]}" chromium-builder python3 /exchange/r209/segment.py prepare "${args[@]}"
+prepare=("${ctx[@]}" chromium-builder python3 /exchange/r209/segment.py prepare "${args[@]}")
+if [[ $verify_source == true ]]; then
+  log="$RUNNER_TEMP/r209-source-prepare.log"
+  if ! "${prepare[@]}" 2>&1 | tee "$log"; then
+    # A successful full input comparison already excludes source differences.
+    if ! grep -q '^restore_input_verification ' "$log"; then
+      "${ctx[@]}" chromium-builder python3 /exchange/r209/private_restore_trial.py diagnose-inputs
+    fi
+    exit 1
+  fi
+  "${ctx[@]}" chromium-builder python3 /exchange/r209/private_restore_trial.py check-prepared
+  exit 0
+fi
+"${prepare[@]}"
 # Both VMs' actual hosted starts bound the tail. Never take packing, upload
 # retry, acquisition or independent full readback minutes for compilation.
 end=$(( R209_SENDER_UNTIL - 45*60 - R209_FALLBACK_SECONDS ))

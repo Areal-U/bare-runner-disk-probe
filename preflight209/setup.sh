@@ -41,9 +41,21 @@ install -m 0644 third_party/ublock_origin/uBlockOrigin-1.75.0.crx exchange/ubloc
 cp -R "$repo/preflight209" exchange/r209
 chmod -R a+rX exchange/r209
 
-# Re-read the six older packages from their authenticated published sources. The
-# remainder is selected by the current Chromium package resolver, not an old list.
-python3 "$repo/preflight28/transport/normal_deps.py"
+# The reviewed continuation receives these exact signed bytes before entering BuildKit.
+export BARE_APT_OFFLINE=0
+if [[ ${R209_APT_SCOPED:-false} == true ]]; then
+    export BARE_APT_OFFLINE=1
+    package_seed=$RUNNER_TEMP/bare-apt-packages
+    index_seed=$RUNNER_TEMP/bare-apt-indexes
+    [[ -d $package_seed/95 && -d $package_seed/809 && -d $index_seed && ! -L $index_seed ]]
+    cp -al -- "$package_seed/95" docker/bare-bootstrap-debs
+    cp -al -- "$package_seed/809" exchange/apt-packages
+    install -d -m 0755 docker/bare-apt-indexes exchange/apt-indexes
+    cp -al -- "$index_seed/." docker/bare-apt-indexes/
+    cp -al -- "$index_seed/." exchange/apt-indexes/
+    install -m 0755 "$repo/preflight209/install_apt_indexes.sh" docker/bare-install-apt-indexes.sh
+fi
+python3 "$repo/preflight209/normal_six.py"
 install -d -m 0755 exchange/verified-six
 install -m 0644 "$RUNNER_TEMP"/verified-six/{*.deb,receipts.json,receive_six.py} exchange/verified-six/
 python3 -I "$repo/preflight209/builder_environment.py" installer \
@@ -54,7 +66,7 @@ python3 -I "$repo/preflight209/builder_environment.py" dockerfile docker/Dockerf
 bash builder.sh build
 bash builder.sh start
 bash "$repo/preflight209/transfer_access.sh" probe
-docker compose exec -T chromium-builder bash -seu <<'UBUNTU'
+docker compose exec -T -e "BARE_APT_OFFLINE=$BARE_APT_OFFLINE" chromium-builder bash -seu <<'UBUNTU'
 set -o pipefail
 [[ $(id -un) == builder && $(uname -m) == x86_64 ]]
 [[ ! -e /work/chromium ]]
@@ -63,12 +75,16 @@ test -w /work/chromium
 [[ $(df -B1 --output=avail /work | tail -1) -ge 100000000000 ]]
 [[ $(df --output=iavail /work | tail -1) -ge 1033934 ]]
 sudo dpkg --add-architecture i386
-sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any -o Acquire::AllowInsecureRepositories=false update
+if [[ $BARE_APT_OFFLINE == 1 ]]; then
+    sudo /bin/bash /exchange/r209/install_apt_indexes.sh /exchange/apt-indexes multiarch
+else
+    sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any -o Acquire::AllowInsecureRepositories=false update
+fi
 python3 -I /exchange/verified-six/receive_six.py index /exchange/verified-six
 UBUNTU
 
 docker compose exec -T -e "DEPOT_REV=$depot" -e "CHROMIUM_REV=$chromium" \
-    -e GIT_TERMINAL_PROMPT=0 chromium-builder bash -seu <<'SOURCE'
+    -e "BARE_APT_OFFLINE=$BARE_APT_OFFLINE" -e GIT_TERMINAL_PROMPT=0 chromium-builder bash -seu <<'SOURCE'
 set -o pipefail
 export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
 git init -q "$HOME/depot_tools"

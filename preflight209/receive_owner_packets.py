@@ -71,7 +71,13 @@ def original(args, ctx, rows, run):
     claim = document(cr, 16384)
     resume = owner.cold.parse_selector(json.dumps(claim['resume'])) if 'resume' in claim else None
     suffix = '-after-' + str(resume['origin_run']) if resume else ''
-    qc.require(type(claim.get('schema')) is int and claim['schema'] == 1 and name == owner.CAMPAIGN + suffix + '-claim.json' and cr[0]['id'] == args.claim and
+    expected_name = owner.CAMPAIGN + suffix + '-claim.json'
+    if owner.failed_restore.applies(resume, ctx['producer_sha']):
+        expected_name = owner.failed_restore.NAME
+        qc.require(claim.get('failed_restore_origin') == owner.failed_restore.PROOF
+                   and claim.get('prior_claim_asset_id') == owner.s1_209_parent.CLAIM,
+                   'Replacement claim must preserve the original checkpoint and failed restore')
+    qc.require(type(claim.get('schema')) is int and claim['schema'] == 1 and name == expected_name and cr[0]['id'] == args.claim and
                owner.pick(claim, ('campaign','repository_id','release_id','branch','workflow','head','genesis',
                                   'producer_attempt','origin_run','recipient','destination_commitment')) ==
                dict(campaign=owner.CAMPAIGN, repository_id=owner.REPO_ID, release_id=owner.RELEASE_ID, branch=owner.BRANCH,

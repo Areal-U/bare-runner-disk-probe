@@ -22,6 +22,13 @@ verify_deb() {
 fetch_one() {
     local cache=$1 path=$2 package=$3 version=$4 arch=$5 size=$6 sha=$7 name=$8
     local tmp url
+    if [[ ${BARE_APT_OFFLINE:-0} == 1 ]]; then
+        local saved=/tmp/bare-bootstrap-debs/${path##*/}
+        [[ -f $saved && ! -L $saved ]] || die "missing saved Ubuntu package: $path"
+        install -m 0644 -- "$saved" "$cache/$name"
+        verify_deb "$cache/$name" "$package" "$version" "$arch" "$size" "$sha" "$path"
+        return
+    fi
     if [[ -e $cache/$name || -L $cache/$name ]]; then
         verify_deb "$cache/$name" "$package" "$version" "$arch" "$size" "$sha" "$name"
         return
