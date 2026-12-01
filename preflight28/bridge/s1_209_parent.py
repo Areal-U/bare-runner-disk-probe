@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # These two Git trees are the original producer and the first reviewed reader.
 PRIOR_TREES = {'997e8d397ec7aa64d74a7061a49cb1173cfe7ea4', '09536b61762eac13b2dd27918a0b739a41b744e3'}
 COMPATIBLE_TREE = '48f9051c27874eebe329f233e3786d8011de19f45da9982a959889ebe6ebbdd9'
-REVIEWED_RESTORE = 'a588e38bebfa72fc1d6faa8a787536b1a6c56106f4e7544dd14e0d8c9ddf3f67'
+REVIEWED_RESTORE = 'a3f12ee186f3449e7c69a0e5cf2b250dc9cee3e4348128bcca4fcf5845b68b39'
 
 
 def require(ok, message):
@@ -72,6 +72,9 @@ def verify_checkout(head):
 
 def expected_head(origin, ordinal, head, manifest_id, manifest_sha):
     import s2_209_parent
+    import s6_209_parent
+    if origin == s6_209_parent.RUN and head != s6_209_parent.HEAD:
+        return s6_209_parent.expected_head(origin, ordinal, head, manifest_id, manifest_sha)
     if origin == s2_209_parent.RUN and head != s2_209_parent.HEAD:
         return s2_209_parent.expected_head(origin, ordinal, head, manifest_id, manifest_sha)
     if origin != RUN or head == HEAD:
@@ -84,6 +87,9 @@ def expected_head(origin, ordinal, head, manifest_id, manifest_sha):
 
 def verify_manifest(record):
     import s2_209_parent
+    import s6_209_parent
+    if record.get('run') == s6_209_parent.RUN:
+        return s6_209_parent.verify_manifest(record)
     if record.get('run') == s2_209_parent.RUN:
         return s2_209_parent.verify_manifest(record)
     # The descriptor carries the parsed object. Its canonical bytes must still
@@ -98,6 +104,9 @@ def verify_manifest(record):
 def pinned(origin):
     import sys
     import s2_209_parent
+    import s6_209_parent
+    if origin == s6_209_parent.RUN:
+        return s6_209_parent
     if origin == RUN:
         return sys.modules[__name__]
     if origin == s2_209_parent.RUN:
