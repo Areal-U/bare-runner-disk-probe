@@ -4,8 +4,8 @@ set -euo pipefail
 case "$#:${1:-}" in
   0:) verify_source=false ;;
   1:--verify-source-restore)
-    [[ ${GITHUB_JOB:-} == verify-restore && ${GITHUB_REF:-} == refs/heads/bare-209-s2-apt-recovery-20261201 &&
-       ( ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 2:46321411129 || ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 3:46391299493 ) && -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]]
+    [[ ${GITHUB_JOB:-} == verify-restore && ${GITHUB_REF:-} == refs/heads/bare-209-s7-qc-recovery-20261201 &&
+       ( ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 2:46321411129 || ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 3:46391299493 || ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 7:46480377137 ) && -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]]
     verify_source=true ;;
   *) exit 2 ;;
 esac

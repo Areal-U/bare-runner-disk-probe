@@ -50,6 +50,8 @@ PERMISSION_SUFFIXES = ('.permission.CHILD_SERVICE', '.permission.READ_WRITE_BOOK
 NATIVE = {'lib/arm64-v8a/' + n for n in ('libchrome.so', 'libchromium_android_linker.so',
                                         'libcrashpad_handler_trampoline.so')}
 MAIN = 'com.google.android.apps.chrome.Main'
+PUSH_RECEIVER = 'org.chromium.chrome.browser.services.gcm.BarePushReceiver'
+PUSH_REPLIES = ('NEW_ENDPOINT', 'MESSAGE', 'REGISTRATION_FAILED')
 
 
 def require(ok, message):
@@ -119,11 +121,26 @@ def check_manifest(root, package):
             sorted(permissions) == sorted(package + s for s in PERMISSION_SUFFIXES),
             'Incomplete or conflicting provider authorities or private permission declarations')
     if package == PACKAGE:
+        # These four names are the fixed external distributor protocol, not
+        # authorities, permissions, tasks or component package identities.
+        queries = root.findall('queries/intent/action')
+        register = [n for n in queries if n.get('name') == 'org.barebrowser.push.REGISTER']
+        receivers = [n for n in root.findall('application/receiver') if n.get('name') == PUSH_RECEIVER]
+        require(len(register) == 1 and len(receivers) == 1 and receivers[0].get('exported') == 'true',
+                'Missing or duplicated fixed push protocol endpoints')
+        replies = receivers[0].findall('intent-filter/action')
+        require(sorted(n.get('name', '') for n in replies) ==
+                sorted('org.barebrowser.push.' + suffix for suffix in PUSH_REPLIES),
+                'Changed fixed push receiver actions')
+        protocol = set(register + replies)
         for node in root.iter():
             for key, value in node.attrib.items():
                 if key in ('name', 'permission', 'readPermission', 'writePermission', 'taskAffinity'):
+                    if node in protocol and key == 'name':
+                        continue
                     require(not (value == 'org.barebrowser' or value.startswith('org.barebrowser.')) or
-                            value.startswith(PACKAGE + '.'), 'Manifest still references official app identity')
+                            value == PACKAGE or value.startswith(PACKAGE + '.'),
+                            f'Manifest still references official app identity: {node.tag}@{key}={value}')
 
 
 

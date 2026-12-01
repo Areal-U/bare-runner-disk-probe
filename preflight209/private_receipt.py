@@ -1,4 +1,4 @@
-"""Independently check the two original Draft assets before the continuation can compute.
+"""Independently check all original Draft assets before the continuation can compute.
 
 The consumer receives the producer's JSON exclusively via the workflow's needs output,
 never a dispatch input. Both steps check the physical workflow job and current Draft.
@@ -30,9 +30,11 @@ SELECTOR = dict(origin_run=ORIGIN, ordinal=1, manifest_id=MANIFEST, manifest_sha
 ORDINAL = 1
 STEM = 'r209-46321411129-a1-s01-'
 ASSETS = ((MANIFEST, STEM+'manifest.json', 818, MANIFEST_SHA), (PART, STEM+'p00', PART_BYTES, PART_SHA))
+MANIFEST_SIZE = 818
+PARTS = (dict(id=PART, name=STEM+'p00', bytes=PART_BYTES, sha256=PART_SHA),)
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
 JOB = 'Verify original private checkpoint receipt'
-REFS = {'build-apk':'refs/heads/bare-coexist-v2.0.9', 'verify-checkpoint':'refs/heads/bare-209-s2-apt-recovery-20261201'}
+REFS = {'build-apk':'refs/heads/bare-coexist-v2.0.9', 'verify-checkpoint':'refs/heads/bare-209-s7-qc-recovery-20261201'}
 MAX_WAIT = 70 * 60
 FRESH = 10 * 60
 
@@ -138,15 +140,14 @@ def snapshot(api):
 
 def manifest(api):
     raw = io.BytesIO()
-    api.download(MANIFEST, 818, MANIFEST_SHA, raw)
+    api.download(MANIFEST, MANIFEST_SIZE, MANIFEST_SHA, raw)
     data = raw.getvalue()
-    require(len(data) == 818 and hashlib.sha256(data).hexdigest() == MANIFEST_SHA,
+    require(len(data) == MANIFEST_SIZE and hashlib.sha256(data).hexdigest() == MANIFEST_SHA,
             'Retained manifest bytes differ')
     doc = json.loads(data)
     require(doc['run'] == ORIGIN and doc['attempt'] == 1 and doc['ordinal'] == ORDINAL and doc['producer_sha'] == HEAD and
             doc['next_has_headroom'] is True and doc['sha256'] == PART_SHA and
-            doc['bytes'] == PART_BYTES and doc['parts'] == [
-                dict(id=PART, name=STEM+'p00', sha256=PART_SHA, bytes=PART_BYTES)],
+            doc['bytes'] == PART_BYTES and doc['parts'] == list(PARTS),
             'Retained manifest does not describe the fixed checkpoint')
     return doc
 
@@ -196,6 +197,24 @@ def probe(api, rows):
     raise ValueError('Privacy checks did not converge within one fresh observation window')
 
 
+def download_archive(api):
+    if len(PARTS) == 1:
+        api.download(PART, PART_BYTES, PART_SHA, None)
+        return
+    combined = hashlib.sha256()
+    class Sink:
+        def __init__(self):
+            self.size = 0
+        def write(self, block):
+            combined.update(block)
+            self.size += len(block)
+    sink = Sink()
+    for part in PARTS:
+        api.download(part['id'], part['bytes'], part['sha256'], sink)
+    require(sink.size == PART_BYTES and combined.hexdigest() == PART_SHA,
+            'Concatenated checkpoint bytes or digest differ')
+
+
 def produce(api):
     context = execution(SELECTOR, 'checkpoint-privacy')
     with read_only(api):
@@ -203,7 +222,7 @@ def produce(api):
         before, rows = snapshot(api)
         manifest(api)
         # download() streams, counts and hashes every byte, including with no local destination.
-        api.download(PART, PART_BYTES, PART_SHA, None)
+        download_archive(api)
         observations = probe(api, rows)
         after, _ = snapshot(api)
         require(before == after, 'Draft changed during independent receipt')
@@ -238,12 +257,18 @@ def configure(selector):
     import s1_209_parent
     selected = s1_209_parent.pinned(selector.get('origin_run')) if isinstance(selector, dict) else None
     require(selected is not None and selector == selected.SELECTOR, 'Unreviewed private receipt checkpoint')
-    global ORIGIN, HEAD, MANIFEST, PART, MANIFEST_SHA, PART_SHA, PART_BYTES, SELECTOR, STEM, ASSETS, ORDINAL
-    ORIGIN, HEAD, MANIFEST, PART = selected.RUN, selected.HEAD, selected.MANIFEST, selected.PART
+    global ORIGIN, HEAD, MANIFEST, PART, MANIFEST_SHA, PART_SHA, PART_BYTES, SELECTOR, STEM, ASSETS, ORDINAL, MANIFEST_SIZE, PARTS
+    ORIGIN, HEAD, MANIFEST = selected.RUN, selected.HEAD, selected.MANIFEST
     MANIFEST_SHA, PART_SHA, PART_BYTES = selected.MANIFEST_SHA, selected.SHA, selected.SIZE
     SELECTOR, ORDINAL = selected.SELECTOR, selected.ORDINAL
     STEM = f'r209-{ORIGIN}-a1-s{ORDINAL:02}-'
-    ASSETS = ((MANIFEST, STEM+'manifest.json', 818, MANIFEST_SHA), (PART, STEM+'p00', PART_BYTES, PART_SHA))
+    MANIFEST_SIZE = getattr(selected, 'MANIFEST_SIZE', 818)
+    pieces = selected.PARTS if hasattr(selected, 'PARTS') else ((selected.PART, selected.SIZE, selected.SHA),)
+    PART = pieces[0][0]
+    PARTS = tuple(dict(id=aid, name=STEM+f'p{i:02}', bytes=size, sha256=digest)
+                  for i, (aid,size,digest) in enumerate(pieces))
+    ASSETS = ((MANIFEST, STEM+'manifest.json', MANIFEST_SIZE, MANIFEST_SHA),) + tuple(
+        (p['id'],p['name'],p['bytes'],p['sha256']) for p in PARTS)
 
 
 if __name__ == '__main__':

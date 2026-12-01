@@ -51,7 +51,7 @@ class TestS2Receipt(unittest.TestCase):
         self.api.anonymous_status.return_value = None  # Pinned client classified a 404 without Location.
         self.raw_manifest = manifest_bytes()
         self.assertEqual(hashlib.sha256(self.raw_manifest).hexdigest(), parent.MANIFEST_SHA)
-        self.assertEqual(len(self.raw_manifest), 818)
+        self.assertEqual(len(self.raw_manifest), getattr(parent, 'MANIFEST_SIZE', 818))
         self.api.download.side_effect = self.download
         rows = [dict(id=aid,name=name,size=size,digest='sha256:'+digest,state='uploaded',
                      created_at=stamp(NOW-5000),updated_at=stamp(NOW-5000),

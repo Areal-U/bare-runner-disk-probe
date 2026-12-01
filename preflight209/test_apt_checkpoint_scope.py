@@ -11,6 +11,7 @@ with patch.dict(os.environ, RUNNER_TEMP=tempfile.gettempdir(), BARE_GENERATION='
     import apt_input_lease as lease
     import s1_209_parent as s1
     import s2_209_parent as s2
+    import s6_209_parent as s6
 
 
 class CheckpointLeaseScope(unittest.TestCase):
@@ -34,7 +35,7 @@ class CheckpointLeaseScope(unittest.TestCase):
                     R28_PARENT_SHA=parent.SHA,R28_PARENT_IDENTITY=parent.IDENTITY)
 
     def test_exact_both_modes_without_mocking_checkout(self):
-        for parent in (s1,s2):
+        for parent in (s1,s2,s6):
             for mode in ('build-apk','verify-checkpoint'):
                 with self.subTest(parent=parent.RUN,mode=mode):
                     actual = lease.scope(mode,self.select(parent,mode))
