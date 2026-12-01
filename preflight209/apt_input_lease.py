@@ -23,7 +23,7 @@ INPUTS = (
     (packages, 'bare-apt-packages', None, None, 'untagged-808bb8415d5be0893998',
      'Bare 2.0.9 — verified Ubuntu build package set (private staging)'),
 )
-REFS = {'verify-checkpoint': 'refs/heads/bare-209-s2-apt-recovery-20261201', 'build-apk': 'refs/heads/bare-coexist-v2.0.9'}
+REFS = {'verify-checkpoint': 'refs/heads/bare-209-s7-qc-recovery-20261201', 'build-apk': 'refs/heads/bare-coexist-v2.0.9'}
 
 
 def scope(mode, env=os.environ):

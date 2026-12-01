@@ -235,7 +235,14 @@ def fixture(d, sdk, jar, key, official):
     node(root,'uses-sdk',minSdkVersion='29',targetSdkVersion='36')
     for p in qc.PERMISSION_SUFFIXES:
         node(root,'permission',name=qc.PACKAGE+p,protectionLevel='signature')
-    app=node(root,'application',label='Bare Personal')
+    query=node(root,'queries')
+    intent=node(query,'intent')
+    node(intent,'action',name='org.barebrowser.push.REGISTER')
+    app=node(root,'application',label='Bare Personal',taskAffinity=qc.PACKAGE)
+    receiver=node(app,'receiver',name=qc.PUSH_RECEIVER,exported='true')
+    reply_filter=node(receiver,'intent-filter')
+    for suffix in qc.PUSH_REPLIES:
+        node(reply_filter,'action',name='org.barebrowser.push.'+suffix)
     node(app,'activity',name='.Browser',exported='true')
     for suffix in ('','IconRetro','IconDark','NewIcon'):
         alias=node(app,'activity-alias',name=qc.MAIN+suffix,targetActivity='.Browser',exported='true',
@@ -273,6 +280,14 @@ class AndroidReplay(unittest.TestCase):
         self.assertEqual(qc.sha(official),qc.OFFICIAL_APK)
         xml=run(sdk/'aapt2','dump','xmltree',official,'--file','AndroidManifest.xml').stdout.decode()
         qc.check_manifest(qc.manifest_tree(xml),'org.barebrowser')
+        # Replay the complete official compiled manifest with the same package
+        # substitution as the Personal build; shared protocol actions stay fixed.
+        personal=qc.manifest_tree(xml)
+        for node in personal.iter():
+            for name,value in list(node.attrib.items()):
+                if value.startswith('org.barebrowser') and not value.startswith('org.barebrowser.push.'):
+                    node.set(name,value.replace('org.barebrowser',qc.PACKAGE))
+        qc.check_manifest(personal,qc.PACKAGE)
         with zipfile.ZipFile(official) as z:
             qc.check_native(z)
             self.assertEqual(hashlib.sha256(z.read('assets/bare/ublock_origin.crx')).hexdigest(),qc.collector.UBO_SHA)

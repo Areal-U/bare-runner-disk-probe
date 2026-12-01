@@ -59,7 +59,7 @@ def fetch(stage):
         require(archive.stat().st_size == original.SIZE and digest(archive) == original.SHA,
                 'Physical Draft download differs from the admitted archive')
         (stage / 'parent.json').write_bytes(encode(record))
-        print(f'R209_TRIAL_PRIVATE_DOWNLOAD claim={claim} manifest={original.MANIFEST} part={original.PART} '
+        print(f'R209_TRIAL_PRIVATE_DOWNLOAD claim={claim} manifest={original.MANIFEST} parts={[p["id"] for p in record["parts"]]} '
               f'bytes={original.SIZE} sha256={original.SHA}', flush=True)
     except BaseException:
         shutil.rmtree(stage)
@@ -128,7 +128,8 @@ def check_prepared():
     require(digest(measured) == proof['plan'] and len(json.loads(measured.read_bytes())) == proof['remaining'] == REMAINING,
             'Actual Siso target frontier differs from the saved checkpoint')
     require((segment.WORK / 'graph').read_text() == proof['graph'], 'Actual prepared build graph differs')
-    print(f'R209_TRIAL_SOURCE_RESTORE manifest={original.MANIFEST} part={original.PART} '
+    parts = [p[0] for p in original.PARTS] if hasattr(original, 'PARTS') else [original.PART]
+    print(f'R209_TRIAL_SOURCE_RESTORE manifest={original.MANIFEST} parts={parts} '
           f'identity={original.IDENTITY} retained_entries={proof["retained"]["tree"]["entries"]} '
           f'inputs_sha256={proof["inputs"]} graph_sha256={proof["graph"]} '
           f'frontier_sha256={proof["plan"]} actual_remaining={REMAINING}', flush=True)
