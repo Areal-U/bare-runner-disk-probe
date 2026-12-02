@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from urllib.parse import quote, urlsplit
 import artifact_poll
@@ -15,99 +16,83 @@ import bridge as b
 import frames
 import storage_admission as storage
 import r30_parent
-import s1_209_parent
 import owner_recovery
 from verify_payload import check as verify_payload
+
+PERSONAL_TOOLS = str(Path(__file__).resolve().parents[2] / "preflight209")
+if PERSONAL_TOOLS not in sys.path:
+    sys.path.append(PERSONAL_TOOLS)
 
 ROOT = Path(os.environ["RUNNER_TEMP"]) / "r28-normal"
 b.ROOT = ROOT
 PARENT = {"sha": b.PARENT_SHA, "identity": b.PARENT_IDENTITY}
 PART = 2_000_000_000
-R209 = os.environ.get("BARE_GENERATION") == "2.0.9"
-SCHEMA = "bare-personal-209-checkpoint-v1" if R209 else "bare-r28-checkpoint-private-v1"
+PRODUCTION_REF = "refs/heads/bare-coexist-v2.0.10"
+WORKFLOW = b.REPO + "/.github/workflows/bare-checkpoint-transfer.yml@" + PRODUCTION_REF
+R209 = os.environ.get("BARE_GENERATION") == "2.0.10"
+SCHEMA = "bare-personal-210-checkpoint-v1" if R209 else "bare-r28-checkpoint-private-v1"
 STOPS = {"apk", "no-progress", "verify-only", "size-exceeded", "failed", "cancelled"}
 JOB_MINUTES = 350
 DOWNLOAD_MINUTES = 10
 PUBLISH_MINUTES = 20
 SENDER_MARGIN_MINUTES = 5
-if R209 and os.environ.get("R209_RELAY_TRIAL") == "true":
-    # The diagnostic slot is a physical 50-minute job. Its two measured
-    # packets, one archive part and immutable manifest have smaller tails.
-    JOB_MINUTES, DOWNLOAD_MINUTES, PUBLISH_MINUTES, SENDER_MARGIN_MINUTES = 50, 4, 7, 3
 UPLOAD_MINUTES = 4
 VISIBILITY_MINUTES = 2
 # Pinned GitHub HTTP client uses a 150s socket timeout per anonymous GET.
 VISIBILITY_REQUEST_SECONDS = 150
 
 
+def require_generation():
+    if not R209:
+        b.require(not os.environ.get("BARE_GENERATION") and os.environ.get("GITHUB_REF") != PRODUCTION_REF,
+                  "Unrecognized Bare generation")
+
+
 def slot():
+    require_generation()
     n = int(os.environ["R28_SLOT"])
     b.require(1 <= n <= (99 if R209 else 13), "Unbounded segment")
     return n
 
 
 def logical(number, *, run_id=None):
+    require_generation()
     run = b.env_int("GITHUB_RUN_ID") if run_id is None else run_id
     if R209:
-        return f"bare-personal-209-{run}-1-checkpoint-s{number}"
+        return f"bare-personal-210-{run}-1-checkpoint-s{number}"
     return f"bare-coexist-204-{run}-1-checkpoint-production-s{number}"
 
 
 def stem(number=None, *, run_id=None):
+    require_generation()
     run = b.env_int("GITHUB_RUN_ID") if run_id is None else run_id
-    prefix = "r209" if R209 else "r28"
+    prefix = "r210" if R209 else "r28"
     return f"{prefix}-{run}-a1-s{slot() if number is None else number:02}"
 
 
 def private_stem(number=None, *, run_id=None):
-    name = stem(number, run_id=run_id)
-    if os.environ.get("R209_RELAY_TRIAL") != "true":
-        return name
-    # A synthetic archive never gets a production manifest, including when
-    # a follow-up caller later supplies its immutable ID and SHA.
-    env = os.environ
-    ref = "refs/heads/bare-coexist-v2.0.9"
-    event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
-    b.require(R209 and env["GITHUB_REPOSITORY"] == b.REPO and env["GITHUB_REF"] == ref and
-              env["GITHUB_WORKFLOW_REF"] == b.REPO + "/.github/workflows/bare-disk-probe.yml@" + ref and
-              event["repository"]["id"] == 1450926240 and event["sender"]["id"] == 292261483 and
-              event["inputs"]["checkpoint_trial"] == "true" and event["inputs"]["expected_head"] == env["GITHUB_SHA"]
-              and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_RUN_ATTEMPT"] == "1" and
-              (run_id is None or run_id == b.env_int("GITHUB_RUN_ID")), "Invalid diagnostic Draft namespace")
-    return "trial-" + name
+    if R209:
+        # Only the production workflow writes private checkpoint names. The
+        # separate input test never produces a campaign checkpoint.
+        production_dispatch()
+    return stem(number, run_id=run_id)
+
+
+def production_dispatch():
+    from campaign import dispatch
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    b.require(dispatch(os.environ, event) == "build-apk" and os.environ.get("R209_RELAY_TRIAL", "false") == "false",
+              "Only the normal production workflow may create private checkpoint names")
 
 
 def parent_read_run(selector=None):
     """A replacement may read its admitted predecessor. All output names stay local."""
     current = b.env_int("GITHUB_RUN_ID")
     origin = os.environ.get("R28_PARENT_RUN", "")
+    if R209:
+        b.require(not origin and selector is None, "2.0.10 accepts only checkpoints from the current run")
     if not origin:
         return current
-    if R209:
-        b.require(re.fullmatch("[1-9][0-9]{0,18}", origin) and int(origin) != current and slot() > 1,
-                  "Invalid new-generation recovery origin")
-        # lease/bind additionally validates the new ticket/claim; the manifest
-        # must independently match this exact old run, slot, CI SHA and schema.
-        result = b.api_json(f"/repos/{b.REPO}/actions/runs/{origin}")
-        head = os.environ["GITHUB_SHA"]
-        retained = s1_209_parent.pinned(int(origin))
-        if retained and head != retained.HEAD:
-            if selector is None:
-                selector = dict(origin_run=int(origin), ordinal=slot()-1,
-                                manifest_id=b.env_int("R28_PARENT_MANIFEST"),
-                                manifest_sha=os.environ["R28_PARENT_MANIFEST_SHA"])
-            b.require(selector == retained.SELECTOR and slot() == retained.ORDINAL + 1,
-                      "Migrated parent selector does not identify the retained checkpoint")
-            head = s1_209_parent.expected_head(int(origin), selector['ordinal'], head,
-                                               selector['manifest_id'], selector['manifest_sha'])
-            b.require(result["id"] == int(origin) and result["conclusion"] == "failure"
-                      and result["repository"]["id"] == result["head_repository"]["id"] == 1450926240,
-                      "Unexpected retained checkpoint producer")
-        b.require(result["status"] == "completed" and result["head_sha"] == head
-                  and result["head_branch"] == "bare-coexist-v2.0.9" and result["run_attempt"] == 1
-                  and result["path"] == ".github/workflows/bare-checkpoint-transfer.yml"
-                  and result["event"] == "workflow_dispatch", "Recovery origin is active or mismatched")
-        return int(origin)
     if r30_parent.authorized(os.environ):
         return r30_parent.RUN
     b.require(re.fullmatch("[1-9][0-9]{0,18}", origin) and int(origin) != current and
@@ -136,14 +121,16 @@ def context():
     b.require(os.environ["GITHUB_REPOSITORY"] == b.REPO and re.fullmatch("[0-9a-f]{40}", head)
               and b.sha(parent) and b.sha(identity), "Invalid immutable generation")
     if R209:
+        production_dispatch()
         lock = Path(__file__).resolve().parents[2] / "preflight209/upstream-lock.json"
         genesis = b.digest(lock)
-        b.require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
-                  and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-                  and os.environ.get("GITHUB_REF") == "refs/heads/bare-coexist-v2.0.9"
-                  and os.environ.get("GITHUB_SHA") == head and os.environ.get("R209_GENESIS") == genesis
-                  and ((n == 1 and (parent, identity) == (genesis, genesis)) or
-                       (n > 1 and genesis not in (parent, identity))), "Invalid 2.0.9 production generation")
+        b.require(os.environ.get("R209_GENESIS") == genesis and
+                  ((n == 1 and (parent, identity) == (genesis, genesis) and
+                    not os.environ.get("R28_PARENT_MANIFEST") and not os.environ.get("R28_PARENT_MANIFEST_SHA")) or
+                   (n > 1 and genesis not in (parent, identity) and
+                    re.fullmatch(r"[1-9][0-9]*", os.environ.get("R28_PARENT_MANIFEST", "")) and
+                    b.sha(os.environ.get("R28_PARENT_MANIFEST_SHA")))),
+                  "Wrong cold genesis or missing same-run predecessor")
     elif n == 1:
         b.require((parent,identity) == (PARENT["sha"],PARENT["identity"]), "Initial parent differs from S2")
     return {"schema":SCHEMA, "key":logical(n), "run":b.env_int("GITHUB_RUN_ID"), "attempt":1,
@@ -222,8 +209,6 @@ def wait(kind):
     get=b.api_before(deadline)
     packet_receiver = None
     if R209 and kind == "outcome":
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"preflight209"))
         from packet_receiver import Receiver
         packet_receiver = Receiver()
     observed_done=None
@@ -303,7 +288,9 @@ def list_private(api):
     # Release metadata may include only the first page. Reuse the fixed client's
     # release/sentinel validation and enumerate immutable assets for long chains.
     release=api.draft(b.RELEASE)
-    if len(release["assets"])<30:
+    # The pinned 2.0.10 draft() already returns its complete, cross-checked
+    # paginated snapshot. Reuse that single view for this operation.
+    if R209 or len(release["assets"])<30:
         return release
     assets=[]
     for page in range(1,12):
@@ -322,8 +309,11 @@ def list_private(api):
 
 def get_manifest(mid, expected_sha, number, *, run_id=None):
     run = b.env_int("GITHUB_RUN_ID") if run_id is None else run_id
+    if R209:
+        production_dispatch()
+        b.require(run == b.env_int("GITHUB_RUN_ID"), "Cross-run checkpoint manifest is not a production input")
     expected_key = logical(number, run_id=run)
-    migrated = run_id == r30_parent.RUN and number == 1 and r30_parent.authorized(os.environ)
+    migrated = not R209 and run_id == r30_parent.RUN and number == 1 and r30_parent.authorized(os.environ)
     api=b.auth_api()
     rel=list_private(api)
     row,=[r for r in rel["assets"] if r["id"]==mid]
@@ -334,10 +324,6 @@ def get_manifest(mid, expected_sha, number, *, run_id=None):
     api.download(mid,row["size"],expected_sha,buf)
     m=json.loads(buf.getvalue())
     head = r30_parent.PRODUCER if migrated else os.environ["R28_HEAD_SHA"]
-    if R209:
-        head = s1_209_parent.expected_head(run, number, head, mid, expected_sha)
-        if head != os.environ["R28_HEAD_SHA"]:
-            s1_209_parent.verify_manifest(m)
     b.require(m["schema"]==SCHEMA and m["key"]==expected_key and m["ordinal"]==number
               and m["run"]==run and m["attempt"]==1 and
               m["producer_sha"]==head and sha_check(m["sha256"]) and
@@ -378,7 +364,7 @@ def issue():
             "lease_ends":int(time.time())+20*60,"source":None,"endpoints":[]}
     # Registration checked this recipient and its claim against the owner ticket
     # and the independent collector ACK before starting this physical slot.
-    if not (r30_parent.authorized(os.environ) and os.environ["R28_PARENT_READBACK_ONLY"] == "true"):
+    if R209 or not (r30_parent.authorized(os.environ) and os.environ["R28_PARENT_READBACK_ONLY"] == "true"):
         record["owner_recovery"] = owner_recovery.wrap(ROOT,context(),os.environ["R28_OWNER_RECIPIENT"],
                                                        b.env_int("R28_COLLECTION_CLAIM"))
     if slot()>1:
@@ -396,9 +382,8 @@ def issue():
                 b.endpoint(url)
                 record["endpoints"].append(url)
             finally:conn.close()
-    if R209 and os.environ.get('R209_APT_SCOPED') == 'true':
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'preflight209'))
+    if R209:
+        b.require(os.environ.get("R209_APT_SCOPED") == "true", "Production requires verified scoped Ubuntu inputs")
         import apt_input_lease
         apt_input_lease.scope('build-apk')
         record['ubuntu_inputs'] = apt_input_lease.issue(api)
@@ -420,14 +405,12 @@ def acquire():
     pub=ROOT/"writer.pem";pub.write_text(rec["writer_pem"]);b.fingerprint(pub)
     m=rec["source"]
     if slot()==1:
-        b.require(m is None and not rec["endpoints"],"First slot can use only pinned S2")
+        b.require(m is None and not rec["endpoints"],"First slot cannot receive a checkpoint")
         return
-    head = r30_parent.PRODUCER if r30_parent.authorized(os.environ) else os.environ["R28_HEAD_SHA"]
-    if R209:
-        head = s1_209_parent.expected_head(parent_run, slot()-1, head,
-                                           b.env_int("R28_PARENT_MANIFEST"), os.environ["R28_PARENT_MANIFEST_SHA"])
-        if head != os.environ["R28_HEAD_SHA"]:
-            s1_209_parent.verify_manifest(m)
+    head = os.environ["R28_HEAD_SHA"]
+    if not R209 and r30_parent.authorized(os.environ):
+        head = r30_parent.PRODUCER
+    b.require(m["schema"] == SCHEMA, "Restored checkpoint schema differs")
     b.require(m["run"]==parent_run and m["attempt"]==1 and m["ordinal"]==slot()-1 and
               m["key"]==logical(slot()-1,run_id=parent_run) and
               m["producer_sha"]==head and
@@ -458,8 +441,6 @@ def acquire():
 
 
 def check_209_archive(file, record):
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "preflight209"))
     from checkpoint209 import check_archive
     return check_archive(file, record)
 
@@ -505,8 +486,6 @@ def capacity():
     envelope = size + (2*1024**2 if candidate else 8*1024)
     b.require(candidate or envelope <= 16*1024, "Oversized control-only outcome")
     if R209:
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"preflight209"))
         from admit import current_view
         latest = sender_deadline(info()) - ((UPLOAD_MINUTES if candidate else 2) + VISIBILITY_MINUTES)*60
         answer = current_view(b.api_json, os.environ, envelope, 1, stage="outcome",
@@ -531,8 +510,18 @@ class Section:
         return block
 
 
+def private_name(suffix, origin_prefix):
+    require_generation()
+    if origin_prefix and R209:
+        production_dispatch()
+        b.require(os.environ.get("GITHUB_JOB") == "deliver-cached-apk" and origin_prefix == stem(),
+                  "Only this run's independently bound cached terminal can override the origin")
+    return (origin_prefix or private_stem()) + "-" + suffix
+
+
 def put(suffix,file,offset,length,digest,*,origin_prefix=None):
-    api=b.auth_api();base=(origin_prefix or private_stem())+"-"+suffix
+    base = private_name(suffix, origin_prefix)
+    api = b.auth_api()
     def find(name, *, before_write=False):
         assets=list_private(api)["assets"]
         rows=[r for r in assets if r["name"]==name]
@@ -635,7 +624,7 @@ def put_json(suffix, record, *, origin_prefix=None):
 
 
 def existing(rel, suffix, *, origin_prefix=None):
-    base=(origin_prefix or private_stem())+"-"+suffix
+    base = private_name(suffix, origin_prefix)
     found=[row for row in rel["assets"] if row["name"] in (base,base+"-retry1") and row["state"]=="uploaded"]
     b.require(len(found)<=1,"Ambiguous private generation intent or committed object")
     return found[0] if found else None
@@ -687,7 +676,7 @@ def publish():
     deadline = min(physical_deadline, time.time() + PUBLISH_MINUTES * 60)
     r=json.loads((ROOT/"incoming/outcome.json").read_text())
     b.require(same(r),"Stale user, version, segment or candidate")
-    if r30_parent.authorized(os.environ) and os.environ["R28_PARENT_READBACK_ONLY"] == "true":
+    if not R209 and r30_parent.authorized(os.environ) and os.environ["R28_PARENT_READBACK_ONLY"] == "true":
         b.require(r["status"] in {"verify-only", "failed", "cancelled"}, "Read-only restore cannot publish")
     if r["status"]!="candidate":
         b.require(r["status"] in STOPS,"Unknown result")
@@ -732,6 +721,12 @@ def publish():
     verify_outputs(receipt["id"],receipt["sha256"],deadline)
 
 
+def locate_owner_outcome(ctx, claim):
+    rec = owner_recovery.locate(ctx["run"], ctx["ordinal"], ctx["producer_sha"], ctx["parent_sha"], claim)
+    b.output(recovery_status="owner_outcome_artifact_available", private_readback_verified="false",
+             checkpoint_advanced="false", owner_outcome_artifact_id=rec["artifact_id"])
+
+
 def recover(deadline=None):
     # Only an independently readable Draft manifest admits further compilation.
     # An uncommitted encrypted Artifact has a separate offline owner-recovery path.
@@ -748,14 +743,16 @@ def recover(deadline=None):
         if recovered_intent(release):
             return
         ctx=context()
+        if R209:
+            # The ordinary owner lease authenticated this run's exact claim.
+            # Absence can locate encrypted evidence; it cannot advance the frontier.
+            claim = b.env_int("R28_COLLECTION_CLAIM")
+            return locate_owner_outcome(ctx, claim)
         claim=owner_recovery.collection_claim(api,release,ctx)
         if claim:
             # Service metadata is observable without giving CI access to the
             # owner's identity. Only the offline owner opens and verifies bytes.
-            rec=owner_recovery.locate(ctx["run"],ctx["ordinal"],ctx["producer_sha"],ctx["parent_sha"],claim)
-            b.output(recovery_status="owner_outcome_artifact_available",private_readback_verified="false",
-                     checkpoint_advanced="false",owner_outcome_artifact_id=rec["artifact_id"])
-            return
+            return locate_owner_outcome(ctx, claim)
         raise ValueError("No unique committed generation; inspect exact ciphertext and owner-wrapped recovery receipt before any reissue; no automatic recomputation")
     b.require(deadline is not None and deadline>0,"Committed manifest needs the live recovery job deadline")
     verify_outputs(row["id"],row["digest"].removeprefix("sha256:"),deadline)

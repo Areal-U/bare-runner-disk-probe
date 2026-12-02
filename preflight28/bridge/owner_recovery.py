@@ -42,7 +42,8 @@ def bounded(path, limit):
 
 def bind(ctx, recipient, claim):
     b.require(recipient == RECIPIENT and type(claim) is int and claim > 0, "Unknown owner or collection claim")
-    return {"format":SCHEMA,"context":{k:ctx[k] for k in FIELDS},"owner":recipient,"claim_id":claim}
+    format_name = "bare-personal-210-owner-key-v1" if ctx.get("schema") == "bare-personal-210-checkpoint-v1" else SCHEMA
+    return {"format":format_name,"context":{k:ctx[k] for k in FIELDS},"owner":recipient,"claim_id":claim}
 
 
 def wrap(root, ctx, recipient, claim):
@@ -68,8 +69,14 @@ def checked(wrapper, ctx, recipient, claim, writer):
     return expected,encrypted
 
 
+def current_generation():
+    release = os.environ.get("BARE_GENERATION", "")
+    b.require(release in ("", "2.0.10"), "Unrecognized owner recovery generation")
+    return release == "2.0.10"
+
+
 def expected_name(run,ordinal):
-    prefix = "r209" if os.environ.get("BARE_GENERATION") == "2.0.9" else "r28"
+    prefix = "r210" if current_generation() else "r28"
     return f"{prefix}-{run}-a1-s{ordinal:02}-outcome"
 
 
@@ -190,16 +197,16 @@ def collection_claim(api,release,ctx):
 def check_saved_origin(service_receipt, artifact_id, run, ordinal, head, parent_sha, claim_id):
     exp={"artifact_id":artifact_id,"run":run,"ordinal":ordinal,"producer_sha":head,"parent_sha":parent_sha,
          "claim_id":claim_id,"name":expected_name(run,ordinal)}
-    maximum = 99 if os.environ.get("BARE_GENERATION") == "2.0.9" else 12
+    maximum = 99 if current_generation() else 12
     b.require(1<=ordinal<=maximum and artifact_id>0 and run>0 and claim_id>0 and b.sha(parent_sha)
               and re.fullmatch("[0-9a-f]{40}",head) and all(service_receipt.get(k)==v for k,v in exp.items())
               and b.sha(service_receipt.get("zip_sha256","")), "Wrong service receipt or recovery attempt")
 
 
 def check_candidate(n, *, run, ordinal, head, parent_sha):
-    new = os.environ.get("BARE_GENERATION") == "2.0.9"
-    schema = "bare-personal-209-checkpoint-v1" if new else "bare-r28-checkpoint-private-v1"
-    key = f"bare-personal-209-{run}-1-checkpoint-s{ordinal}" if new else f"bare-coexist-204-{run}-1-checkpoint-production-s{ordinal}"
+    new = current_generation()
+    schema = "bare-personal-210-checkpoint-v1" if new else "bare-r28-checkpoint-private-v1"
+    key = f"bare-personal-210-{run}-1-checkpoint-s{ordinal}" if new else f"bare-coexist-204-{run}-1-checkpoint-production-s{ordinal}"
     b.require(n["schema"]==schema and n["attempt"]==1 and n["run"]==run
               and n["ordinal"]==ordinal and n["producer_sha"]==head and n["parent_sha"]==parent_sha
               and n["key"]==key and n["status"]=="candidate"

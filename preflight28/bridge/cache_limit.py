@@ -101,7 +101,7 @@ def read_page(deadline):
     proc = subprocess.run(['curl','-q','--silent','--show-error','--proto','=https','--max-redirs','0',
         '--suppress-connect-headers','--max-time',str(round(duration,3)),'--max-filesize',str(MAX_BODY),'--dump-header','-',
         '--header','Accept: text/html','--header','Accept-Encoding: identity','--header','Accept-Language: en',
-        '--header','Cache-Control: no-cache, no-store','--user-agent','bare209-cache-policy/1', URL],
+        '--header','Cache-Control: no-cache, no-store','--user-agent','bare210-cache-policy/1', URL],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=duration + 0.1)
     return decode_page(proc.stdout, time.time())
 
@@ -130,12 +130,12 @@ def decode_page(raw, now):
 
 
 def service_limit(get, env, *, deadline=None):
-    # For the public settings read, all three 2.0.9 callers use the same typed
+    # For the public settings read, all three 2.0.10 callers use the same typed
     # GitHub client, including the lease that separately reads the private Draft.
     try:
         value = storage.integer(get(storage.BASE+'/actions/cache/storage-limit')['max_cache_size_gb'],'service cache limit')
     except bridge.ScopedHTTPError as exc:
-        if exc.status != 402 or env.get('BARE_GENERATION') != '2.0.9':
+        if exc.status != 402 or env.get('BARE_GENERATION') != '2.0.10':
             raise
         bound = min(time.time()+18, deadline) if deadline is not None else time.time()+18
         value = read_page(bound)

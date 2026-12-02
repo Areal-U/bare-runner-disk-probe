@@ -363,7 +363,7 @@ def cache_fallback(get, env, encrypted):
     rows = inventory()
     usage = get(BASE + "/actions/cache/usage")["active_caches_size_in_bytes"]
     require(type(usage) is int and usage >= 0 and rows == inventory(), "Cache inventory is still settling")
-    if env.get("BARE_GENERATION") == "2.0.9":
+    if env.get("BARE_GENERATION") == "2.0.10":
         from cache_limit import service_limit
         limit_gib = service_limit(get, env)
     else:

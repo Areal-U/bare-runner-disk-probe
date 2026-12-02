@@ -55,6 +55,50 @@ class LocalDraft:
 
 
 class TestTransport(unittest.TestCase):
+    def test_210_only_same_run_genesis_or_immediate_predecessor(self):
+        with tempfile.TemporaryDirectory() as root:
+            event = Path(root) / "event.json"
+            dispatch = {"inputs": {"mode": "build-apk"}, "sender": {"id": 292261483, "login": "Areal-U"},
+                        "repository": {"id": 1450926240, "full_name": b.REPO}}
+            event.write_text(json.dumps(dispatch))
+            lock = Path(n.__file__).resolve().parents[2] / "preflight209/upstream-lock.json"
+            genesis = b.digest(lock)
+            env = dict(BARE_GENERATION="2.0.10", GITHUB_REPOSITORY=b.REPO, GITHUB_RUN_ID="777",
+                       GITHUB_ACTOR="Areal-U", GITHUB_REF=n.PRODUCTION_REF, GITHUB_WORKFLOW_REF=n.WORKFLOW,
+                       GITHUB_RUN_ATTEMPT="1", GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_EVENT_PATH=str(event),
+                       R28_HEAD_SHA="a"*40, GITHUB_SHA="a"*40, R209_GENESIS=genesis, R28_SLOT="1",
+                       R28_PARENT_SHA=genesis, R28_PARENT_IDENTITY=genesis)
+            with patch.dict(os.environ, env, clear=True), patch.object(n, "R209", True), \
+                    patch.object(n, "SCHEMA", "bare-personal-210-checkpoint-v1"):
+                self.assertEqual(n.context()["key"], "bare-personal-210-777-1-checkpoint-s1")
+                self.assertEqual(n.private_stem(), "r210-777-a1-s01")
+                self.assertEqual(n.parent_read_run(), 777)
+                with patch.dict(os.environ, GITHUB_JOB="deliver-cached-apk"):
+                    self.assertEqual(n.private_name("apk.age", "r210-777-a1-s01"), "r210-777-a1-s01-apk.age")
+                    with self.assertRaises(ValueError):
+                        n.private_name("apk.age", "r209-777-a1-s01")
+                with patch.dict(os.environ, BARE_GENERATION=""), patch.object(n, "R209", False):
+                    with self.assertRaises(ValueError):
+                        n.private_name("manifest.json", None)
+                for updates in (dict(BARE_GENERATION="2.0.9"), dict(GITHUB_SHA="b"*40),
+                                dict(R28_PARENT_RUN="46480377137"), dict(R28_PARENT_MANIFEST="816113320"),
+                                dict(GITHUB_REF="refs/heads/bare-personal-2.0.10-preflight.1"),
+                                dict(R209_RELAY_TRIAL="true"), dict(GITHUB_RUN_ATTEMPT="2")):
+                    with self.subTest(updates=updates), patch.dict(os.environ, updates), self.assertRaises(ValueError):
+                        n.context()
+                with patch.dict(os.environ, R28_SLOT="2", R28_PARENT_SHA="b"*64, R28_PARENT_IDENTITY="c"*64):
+                    with self.assertRaises(ValueError):
+                        n.context()
+                    with patch.dict(os.environ, R28_PARENT_MANIFEST="25", R28_PARENT_MANIFEST_SHA="d"*64):
+                        self.assertEqual(n.context()["key"], "bare-personal-210-777-1-checkpoint-s2")
+                    with patch.object(b, "auth_api", side_effect=AssertionError("unexpected private lookup")), \
+                            self.assertRaisesRegex(ValueError, "Cross-run"):
+                        n.get_manifest(816113320, "f"*64, 6, run_id=46480377137)
+                for updates in ({"mode": "verify-inputs"}, {"resume": "old"}):
+                    event.write_text(json.dumps(dict(dispatch, inputs=dispatch["inputs"] | updates)))
+                    with self.assertRaises(ValueError):
+                        n.private_stem()
+
     def add_handoff(self, api, claim, aid):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "control"))
         import registration
