@@ -389,6 +389,7 @@ def route(ticket_file, ledger, ctx, kind='apk'):
     # owner.py checks these same independently registered IDs before the first compilation.
     import owner
     import recovery210 as prior
+    import retry210 as consumed
     raw = ticket_file.read_bytes()
     ticket = json.loads(raw)
     resume = ticket['resume']
@@ -407,6 +408,14 @@ def route(ticket_file, ledger, ctx, kind='apk'):
                 (ctx['ordinal'] != 2 or ctx['accepted_parent'] == prior.SHA) and
                 ledger.get('prior_claim_asset_id') == prior.CLAIM and ledger.get('prior_claim_sha') == prior.CLAIM_SHA,
                 'Owner route differs from the retained S1 or the new physical claim')
+    consumed.check_scope(resume, ctx['producer_sha'], ticket, ledger)
+    if ctx['producer_sha'] == consumed.HEAD:
+        require((ctx['run'], ctx['claim'], source['sha256']) ==
+                (consumed.RUN, consumed.CLAIM, consumed.TICKET_SHA),
+                'Different historical S2 run, physical claim or owner ticket')
+    elif resume:
+        require(ctx['run'] != consumed.RUN and ctx['claim'] != consumed.CLAIM,
+                'The replacement must have its own physical run and claim')
     dest = ticket['destinations']
     expected_terminal = {k: ctx[k] for k in ('attempt','ordinal','accepted_parent')}
     require(ledger.get('production_head') == ctx['producer_sha'] and

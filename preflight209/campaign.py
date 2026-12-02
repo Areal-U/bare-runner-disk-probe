@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preflight28/bridge'))
 import bridge
 import recovery210 as recovery
+import retry210
 from checkpoint209 import digest, require, valid_hex
 
 REFS = {
@@ -37,8 +38,8 @@ def dispatch(env, event):
     if env.get('R209_RESUME'):
         require(recovery.selector(env['R209_RESUME']) == resume, 'Different event and job continuation')
     if resume:
-        require(mode in ('build-apk', 'verify-checkpoint') and env['GITHUB_SHA'] != recovery.HEAD and
-                env.get('GITHUB_RUN_ID') != str(recovery.RUN), 'Invalid S1 recovery dispatch')
+        require(mode in ('build-apk', 'verify-checkpoint') and env['GITHUB_SHA'] not in (recovery.HEAD, retry210.HEAD) and
+                env.get('GITHUB_RUN_ID') not in (str(recovery.RUN), str(retry210.RUN)), 'Invalid S1 recovery dispatch')
         if env.get('R28_SLOT'):
             require(re.fullmatch(r'[1-9][0-9]?', env['R28_SLOT']) and int(env['R28_SLOT']) >= 2,
                     'The S1 continuation cannot recalculate slot one')

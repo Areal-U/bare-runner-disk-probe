@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT / 'preflight28' / part) for part in ('control', 'bridge
 from admission import PagedOwnerDraft, RELEASE_ID, REPO, REPO_ID, admit, encode, require
 import storage_admission as storage
 import recovery210 as recovery
+import retry210
 
 BRANCH = 'bare-coexist-v2.0.10'
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
@@ -61,7 +62,7 @@ def doc(api, release, name, aid, digest, created, *, producer_claim=False):
     # The binder writes the origin claim with GITHUB_TOKEN. Owner-authored
     # tickets and ACKs use the independent personal identity.
     uploader = row['uploader']
-    from_ci = producer_claim and name in (CLAIM, claim_name(recovery.SELECTOR)) and (uploader.get('login'), uploader.get('id')) == (
+    from_ci = producer_claim and name in (CLAIM, claim_name(recovery.SELECTOR, head=retry210.HEAD), claim_name(recovery.SELECTOR)) and (uploader.get('login'), uploader.get('id')) == (
         'github-actions[bot]', 41898282)
     require(type(row['id']) is int and row['id'] > 0 and (aid == 'lookup' or aid == row['id']) and type(row['size']) is int and 0 < row['size'] <= 16 * 1024 and
             (owner_account(uploader) or from_ci) and instant(row['created_at']) <= created,
@@ -91,12 +92,12 @@ def resume_input(event):
 
 
 def ticket_name(head, resume):
-    suffix = f'-after-{recovery.RUN}' if resume else ''
+    suffix = f'-after-{retry210.claim_source(head)}' if resume else ''
     return f'{CAMPAIGN}-{head}{suffix}-ticket.json'
 
 
-def claim_name(resume):
-    return f'{CAMPAIGN}-after-{recovery.RUN}-claim.json' if resume else CLAIM
+def claim_name(resume, *, head=None):
+    return f'{CAMPAIGN}-after-{retry210.claim_source(head)}-claim.json' if resume else CLAIM
 
 
 def holder_fields(head, genesis, rid, ticket_id, ticket_sha, ack_id, ack_sha, nonce):
@@ -123,6 +124,7 @@ def validate_route(ticket, ack, *, head, genesis, created, now, resume, terminal
     if resume:
         require(all(recovery.encode(doc.get('resume')) == recovery.encode(resume) for doc in (ticket, ack)),
                 'Ambiguous continuation in the owner registration')
+    retry210.check_scope(resume, head, ticket, ack)
     fields = ('destinations', 'registration_nonce', 'owner_receiver_work', 'pickup_mode',
               'pickup_reserve_seconds', 'expires_at', 'storage_valid_until')
     require(pick(ticket, fields) == pick(ack, fields), 'Independent owner acknowledgement or destination differs')
@@ -153,6 +155,9 @@ def bind(api, env, event, ticket_id, ticket_sha, genesis, *, verify_only=False, 
     validate_identity(env, event, run, head)
     created = instant(run['created_at'])
     resume = resume_input(event)
+    if resume:
+        require(head not in (recovery.HEAD, retry210.HEAD) and rid not in (recovery.RUN, retry210.RUN),
+                'Historical runs cannot create or read the replacement claim')
     release = api.draft(RELEASE_ID)
     ticket_id, ticket = doc(api, release, ticket_name(head, resume), ticket_id, ticket_sha, created)
     ack_id, ack_sha, nonce = ticket['collector_ack_asset_id'], ticket['collector_ack_sha'], ticket['registration_nonce']
@@ -189,15 +194,26 @@ def bind(api, env, event, ticket_id, ticket_sha, genesis, *, verify_only=False, 
 
     holder = holder_fields(head, genesis, rid, ticket_id, ticket_sha, ack_id, ack_sha, nonce)
     if resume:
-        prior = recovery.physical_origin(api)
-        require(rid != recovery.RUN and instant(prior['updated_at']) <= created,
-                'Successor did not start after the original stopped')
-        original, _, _ = recovery.origin_owner(api, release, prior)
-        require(ticket_id != recovery.TICKET and ack_id != recovery.ACK and
-                nonce != original['registration_nonce'], 'Continuation reuses the prior owner registration')
-        holder.update(resume=resume, **recovery.PARENT_CLAIM_FIELDS)
+        # Admission proves absence of other recoverable work before claiming it.
+        # A lease instead rereads this run's exact canonical claim below.
+        if not verify_only:
+            prior = recovery.physical_origin(api)
+            require(rid != recovery.RUN and instant(prior['updated_at']) <= created,
+                    'Successor did not start after the original stopped')
+            original, _, _ = recovery.origin_owner(api, release, prior)
+            require(ticket_id != recovery.TICKET and ack_id != recovery.ACK and
+                    nonce != original['registration_nonce'], 'Continuation reuses the prior owner registration')
+            spent_run, spent_ticket = retry210.check_replacement(api, release, now=clock())
+            closed = instant(spent_run['updated_at'])
+            new_assets = [row for row in release['assets'] if row['id'] in (ticket_id, ack_id)]
+            require(len(new_assets) == 2 and all(closed <= instant(row['created_at']) <= created for row in new_assets) and
+                    closed <= instant(ack['observed_at']) and
+                    ticket_id != retry210.TICKET and ack_id != retry210.ACK and
+                    nonce != spent_ticket['registration_nonce'],
+                    'Replacement must be registered after closure with a fresh ticket, ACK and nonce')
+        holder.update(resume=resume, **recovery.PARENT_CLAIM_FIELDS, replaces=retry210.PROOF)
     window()
-    claim = admit('recover' if verify_only else 'compute', holder, api, name=claim_name(resume), before_write=window)
+    claim = admit('recover' if verify_only else 'compute', holder, api, name=claim_name(resume, head=head), before_write=window)
     window()
     return dict(claim=claim, claim_asset_id=claim, latest_start=latest, storage_ceiling=ceiling,
                 storage_until=until, draft_id=RELEASE_ID, ticket_asset_id=ticket_id, collector_ack_asset_id=ack_id)

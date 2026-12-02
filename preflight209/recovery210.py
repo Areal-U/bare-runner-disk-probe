@@ -26,7 +26,7 @@ CERTIFIER = 143409639088
 OUTCOME = 15595816176
 STEM = "r210-46833579483-a1-s01-"
 SELECTOR = {"origin_run": RUN, "ordinal": 1, "manifest_id": MANIFEST, "manifest_sha": MANIFEST_SHA}
-REVIEW_REF = "refs/heads/bare-personal-2.0.10-s1-review.1"
+REVIEW_REF = "refs/heads/bare-personal-2.0.10-s1-review.2"
 JOB = "Verify original private checkpoint receipt"
 STEP = "Verify original S1 bytes and four anonymous routes"
 
@@ -54,6 +54,7 @@ import subprocess
 from urllib.parse import urlencode
 
 from checkpoint209 import encode, require
+import retry210
 
 
 def selector(raw):
@@ -90,9 +91,10 @@ def fixed_apk_checks(source):
 def compatible_checkout(head):
     repo = Path(__file__).resolve().parents[1]
     git = ["git", "-C", str(repo)]
-    require(re.fullmatch("[0-9a-f]{40}", head) and head != HEAD and
+    require(re.fullmatch("[0-9a-f]{40}", head) and head not in (HEAD, retry210.HEAD) and
             subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip() == head and
-            subprocess.run(git + ["merge-base", "--is-ancestor", HEAD, head], check=False).returncode == 0,
+            all(subprocess.run(git + ["merge-base", "--is-ancestor", ancestor, head], check=False).returncode == 0
+                for ancestor in (HEAD, retry210.HEAD)),
             "The selected recovery commit is not a descendant of the S1 producer")
     for rev in (HEAD, head):
         tree = subprocess.check_output(git + ["ls-tree", "-z", rev, "--", *SOURCE_PATHS])
@@ -106,11 +108,11 @@ def compatible_checkout(head):
             require(checks == original_checks, "The producer and reader have different APK QC, signing or handoff checks")
 
 
-def physical_origin(api):
+def physical_origin(api, run_id=RUN, head=HEAD):
     import owner
-    path = f"{api.BASE}/actions/runs/{RUN}"
+    path = f"{api.BASE}/actions/runs/{run_id}"
     prior = api.metadata(path + "/attempts/1")
-    owner.require(prior["id"] == RUN and prior["run_attempt"] == 1 and prior["head_sha"] == HEAD and
+    owner.require(prior["id"] == run_id and prior["run_attempt"] == 1 and prior["head_sha"] == head and
                   prior["head_branch"] == owner.BRANCH and prior["path"] == owner.WORKFLOW and
                   prior["repository"]["id"] == prior["head_repository"]["id"] == owner.REPO_ID and
                   prior["event"] == "workflow_dispatch" and owner.owner_account(prior["actor"]) and
@@ -119,7 +121,7 @@ def physical_origin(api):
     # An attempt-one endpoint remains addressable after a rerun. Independently
     # check the current run to exclude concurrent or completed replacement attempts.
     latest = api.metadata(path)
-    require(latest["id"] == RUN and latest["run_attempt"] == 1 and latest["head_sha"] == HEAD and
+    require(latest["id"] == run_id and latest["run_attempt"] == 1 and latest["head_sha"] == head and
             (latest["status"], latest["conclusion"]) == ("completed", "failure"), "Different latest origin attempt")
     return prior
 
@@ -194,4 +196,5 @@ def verify_origin(api, release):
     api.download(row["id"], len(intent), owner.sha(intent), buf)
     require(buf.getvalue() == intent, "Original S1 intent differs from the proved archive")
     origin_owner(api, release, prior)
+    retry210.check_replacement(api, release)
     return prior

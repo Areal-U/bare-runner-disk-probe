@@ -121,6 +121,19 @@ class OutcomeTransport(unittest.TestCase):
         fixture = test_checkpoint209.Checkpoint('test_real_tar')
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
+        ctx = normal.context()
+        fields = {key: ctx[key] for key in ('run', 'ordinal', 'producer_sha', 'parent_sha')}
+        if ctx['ordinal'] > 1:
+            before = fixture.tree.after
+            fixture.tree.write('b.o', b'completed in the restore interval')
+            restored, _, _, _ = fixture.tree.create(before, before[1:], 'restore')
+            fixture.proof.update(restored)
+            fixture.proof['plan'] = test_checkpoint209.cp.digest(fixture.out / '.r209' / 'frontier.json')
+        fixture.proof.update(fields)
+        proof_file = fixture.out / '.r209' / 'proof.json'
+        cp = test_checkpoint209.cp
+        proof_file.write_bytes(cp.encode(fixture.proof))
+        fixture.record.update(fields, identity=cp.identity(fixture.proof), proof_sha=cp.digest(proof_file))
         archive, record = fixture.archive()
         owner_id = self.tmp / 'test-identity.agekey'
         subprocess.run(['age-keygen','-o',owner_id], check=True, capture_output=True)
@@ -138,7 +151,7 @@ class OutcomeTransport(unittest.TestCase):
         certificate = sender/'public.pem'
         shutil.copyfile(certificate, self.normal / 'writer.pem')
         descriptor = dict(normal.context(), **normal.sender_times(int(time.time()), 23),
-                          owner_recovery=owner_recovery.wrap(sender, normal.context(), recipient, 97))
+                          owner_recovery=owner_recovery.wrap(sender, ctx, recipient, int(os.environ['R28_COLLECTION_CLAIM'])))
         (self.normal/'input.json').write_text(json.dumps(descriptor))
         normal.seal(archive, record['identity'], record['proof_sha'])
         return archive, sender, owner_id, draft

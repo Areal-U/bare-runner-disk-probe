@@ -3,21 +3,29 @@ import hashlib
 import re
 
 import recovery210 as original
+import retry210
 from checkpoint209 import encode, require
 
 
 def original_parent(env):
-    claim = env.get('R28_COLLECTION_CLAIM', '')
+    replacement_context(env)
     require(env.get('R28_PARENT_RUN') == str(original.RUN) and env.get('R28_SLOT') == '2' and
             env.get('GITHUB_RUN_ATTEMPT') == '1' and env['GITHUB_RUN_ID'] != str(original.RUN) and
             env['GITHUB_SHA'] == env['R28_HEAD_SHA'] and env['GITHUB_SHA'] != original.HEAD and
             env.get('R209_GENESIS') == original.GENESIS and
             env.get('R28_PARENT_MANIFEST') == str(original.MANIFEST) and
             env.get('R28_PARENT_MANIFEST_SHA') == original.MANIFEST_SHA and
-            env.get('R28_PARENT_SHA') == original.SHA and env.get('R28_PARENT_IDENTITY') == original.IDENTITY and
-            re.fullmatch('[1-9][0-9]{0,18}', claim) and int(claim) != original.CLAIM,
+            env.get('R28_PARENT_SHA') == original.SHA and env.get('R28_PARENT_IDENTITY') == original.IDENTITY,
             'Wrong S1 predecessor, receiving slot or successor claim')
     return original.RUN
+
+
+def replacement_context(env):
+    claim = env.get('R28_COLLECTION_CLAIM', '')
+    require(env['GITHUB_RUN_ID'] not in (str(original.RUN), str(retry210.RUN)) and
+            env['GITHUB_SHA'] not in (original.HEAD, retry210.HEAD) and
+            re.fullmatch('[1-9][0-9]{0,18}', claim) and int(claim) not in (original.CLAIM, retry210.CLAIM),
+            'Historical producer, consumer or claim cannot own a replacement slot')
 
 
 def parent_run(env, inputs):
@@ -26,6 +34,7 @@ def parent_run(env, inputs):
         require(int(env['R28_SLOT']) >= 2, 'The S1 continuation starts at slot 2')
         if env['R28_SLOT'] == '2':
             return original_parent(env)
+        replacement_context(env)
     require(not env.get('R28_PARENT_RUN'), 'Foreign predecessor for the current slot')
     return current
 

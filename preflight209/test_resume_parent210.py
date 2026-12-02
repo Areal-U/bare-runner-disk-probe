@@ -76,6 +76,15 @@ class RecoveryParent(unittest.TestCase):
         with patch.dict(os.environ, successive):
             self.assertEqual(normal.parent_read_run(), self.current)
 
+    def test_spent_consumer_is_rejected_for_initial_and_subsequent_slots(self):
+        import retry210
+        for ordinal in ('2','3'):
+            base=dict(self.env,R28_SLOT=ordinal,R28_PARENT_RUN=str(pin.RUN) if ordinal=='2' else '')
+            for change in ({'R28_COLLECTION_CLAIM':str(retry210.CLAIM)}, {'R28_COLLECTION_CLAIM':str(pin.CLAIM)},
+                           {'GITHUB_RUN_ID':str(retry210.RUN)}, {'GITHUB_SHA':retry210.HEAD}):
+                with self.subTest(ordinal=ordinal,change=change),self.assertRaises(ValueError):
+                    source.parent_run(base|change,self.inputs)
+
     def test_fresh_worker_checks_saved_frontier_and_exact_restored_source_count(self):
         import segment
         src = self.root / 'chromium'

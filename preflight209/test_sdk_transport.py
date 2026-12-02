@@ -22,6 +22,7 @@ from xml.etree import ElementTree
 import zipfile
 
 import test_outcome_transport as producer
+import recovery210 as prior
 
 REPO = Path(__file__).resolve().parents[1]
 SHIM = REPO / 'preflight28/bridge/normal_upload/index.cjs'
@@ -94,6 +95,7 @@ class BlobHandler(BaseHTTPRequestHandler):
                      'select the two pinned official artifact SDK checkouts')
 class WorkflowTransport(unittest.TestCase):
     def setUp(self):
+        self.node = os.environ.get('CHECKPOINT_NODE', 'node')
         self.source = producer.OutcomeTransport()
         self.addCleanup(self.source.doCleanups)
         self.source.setUp()
@@ -149,7 +151,7 @@ class WorkflowTransport(unittest.TestCase):
             info = producer.normal.context() | producer.normal.sender_times(int(time.time()),23)
             (peer/'input.json').write_text(json.dumps(info))
         self.out.write_text('')
-        self.invoke(['node',SHIM], INPUT_NAME=self.source.name, INPUT_PATH='\n'.join(map(str,paths)))
+        self.invoke([self.node,SHIM], INPUT_NAME=self.source.name, INPUT_PATH='\n'.join(map(str,paths)))
         fields = dict(i.split('=',1) for i in self.out.read_text().splitlines())
         self.assertEqual(fields, {'upload-status':'uploaded','artifact-id':ARTIFACT,
                                   'artifact-digest':hashlib.sha256(self.service.archive).hexdigest()})
@@ -160,7 +162,7 @@ class WorkflowTransport(unittest.TestCase):
         receiver = peer/'incoming'
         download_options = {'INPUT_ARTIFACT-IDS':fields['artifact-id'],'INPUT_MERGE-MULTIPLE':'true',
                             'INPUT_SKIP-DECOMPRESS':'false','INPUT_DIGEST-MISMATCH':'error'}
-        self.invoke(['node',self.downloader], INPUT_PATH=str(receiver), **download_options)
+        self.invoke([self.node,self.downloader], INPUT_PATH=str(receiver), **download_options)
         self.assertEqual({p.name:p.read_bytes() for p in receiver.iterdir()}, expected)
         self.assertEqual(self.service.calls[:2], ['CreateArtifact','FinalizeArtifact'])
         self.assertIn('GetSignedArtifactURL', self.service.calls[2:])
@@ -169,23 +171,27 @@ class WorkflowTransport(unittest.TestCase):
         verdict = 'candidate' if candidate else 'failed'
         self.assertIn('peer_status='+verdict,self.out.read_text().splitlines())
         if candidate:
-            self.assertTrue(any(a['name']=='r210-17-a1-s01-manifest.json' for a in draft.assets))
+            manifest_name = self.source.name.removesuffix('-outcome') + '-manifest.json'
+            self.assertTrue(any(a['name'] == manifest_name for a in draft.assets))
             self.assertIn('private_readback_verified=true',self.out.read_text().splitlines())
             raw_zip = self.work/'sdk.zip'
             raw_zip.write_bytes(self.service.archive)
+            rid = int(self.env['GITHUB_RUN_ID'])
+            ordinal = int(self.env['R28_SLOT'])
+            claim = int(self.env['R28_COLLECTION_CLAIM'])
             row = dict(name=self.source.name, id=int(ARTIFACT), expired=False, expires_at='2099-01-01T00:00:00Z',
                        digest=self.service.digest, size_in_bytes=raw_zip.stat().st_size,
-                       workflow_run=dict(id=17,head_sha=self.env['GITHUB_SHA']))
+                       workflow_run=dict(id=rid,head_sha=self.env['GITHUB_SHA']))
             head, parent = self.env['GITHUB_SHA'], self.env['R28_PARENT_SHA']
-            receipt = producer.owner_recovery.service_record(row,17,1,head,parent,97,expect_id=int(ARTIFACT))
+            receipt = producer.owner_recovery.service_record(row,rid,ordinal,head,parent,claim,expect_id=int(ARTIFACT))
             rescued = self.work/'rescue.tar.zst'
             producer.owner_recovery.open_saved(raw_zip,receipt,owner_key,rescued,artifact_id=int(ARTIFACT),
-                                               run=17,ordinal=1,head=head,parent_sha=parent,claim_id=97)
+                                               run=rid,ordinal=ordinal,head=head,parent_sha=parent,claim_id=claim)
             self.assertEqual(rescued.read_bytes(),archive.read_bytes())
         else:
             self.service.digest = 'sha256:'+'0'*64
             bad_env = self.env | download_options | {'INPUT_PATH':str(self.work/'changed-receipt')}
-            refused = subprocess.run(['node',self.downloader],env=bad_env,capture_output=True,text=True,timeout=25)
+            refused = subprocess.run([self.node,self.downloader],env=bad_env,capture_output=True,text=True,timeout=25)
             self.assertNotEqual(refused.returncode,0)
             self.assertIn('Digest validation failed',refused.stdout+refused.stderr)
 
@@ -194,4 +200,23 @@ class WorkflowTransport(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'), 'requires age tools for fixture keys')
     def test_candidate_outcome(self):
+        self.roundtrip(True)
+
+    @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'), 'requires disposable age keys')
+    def test_resumed_s2_candidate_outcome(self):
+        # Keep the real S1 selector used by the failed worker. The synthetic
+        # successor and disposable keys never address a live owner reservation.
+        recovered = dict(R28_SLOT='2', R28_PARENT_RUN=str(prior.RUN),
+                         R28_PARENT_MANIFEST=str(prior.MANIFEST), R28_PARENT_MANIFEST_SHA=prior.MANIFEST_SHA,
+                         R28_PARENT_SHA=prior.SHA, R28_PARENT_IDENTITY=prior.IDENTITY)
+        event_file = Path(self.env['GITHUB_EVENT_PATH'])
+        event = json.loads(event_file.read_bytes())
+        event['inputs']['resume'] = json.dumps(prior.SELECTOR)
+        event_file.write_text(json.dumps(event))
+        self.enterContext(patch.dict(os.environ, recovered))
+        self.env.update(recovered)
+        self.source.command('names')
+        names = dict(line.split('=', 1) for line in self.out.read_text().splitlines())
+        self.source.name = self.service.name = names['outcome_name']
+        self.assertEqual(self.source.name, 'r210-17-a1-s02-outcome')
         self.roundtrip(True)

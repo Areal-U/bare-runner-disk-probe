@@ -3,7 +3,8 @@
 Use authenticated GitHub captures in --inputs: run.json, publisher.json, release.json,
 assets.json (all private release-asset pages), and {id}.bin for the physical claim,
 its ticket and ACK, packet-outcome, packet sidecars and data. A successor also requires the
-three original S1 claim/ticket/ACK files from that same Draft. Pin the claim ID/SHA
+original S1 claim/ticket/ACK from that same Draft. Its replacement also needs the
+consumed S1 registration’s three documents. Pin the claim ID/SHA
 from the owner's registration and the outcome ID/SHA from the original private Draft.
 Supply the same accepted parent SHA and frontier identity used by this exact slot.
 --age-identity stays with the owner. A verified tar is a private recovery copy;
@@ -22,6 +23,7 @@ os.environ.setdefault('RUNNER_TEMP', tempfile.gettempdir())
 import owner
 import owner_recovery
 import recovery210 as pin
+import retry210 as spent
 from receive_owner_draft import full_assets
 from receive_owner_zip import check_run
 import owner_apk as qc
@@ -71,7 +73,9 @@ def original(args, ctx, rows, run):
     start, end = owner.instant(run['created_at']), owner.instant(run['updated_at'])
     cr = uploaded(rows, name, 16384, args.inputs, start=start, end=end, uploader=BOT)
     claim = document(cr, 16384)
-    resume = pin.SELECTOR if name == owner.claim_name(pin.SELECTOR) else None
+    head = ctx['producer_sha']
+    resume = pin.SELECTOR if name == owner.claim_name(pin.SELECTOR, head=head) else None
+    replacement = resume is not None and head != spent.HEAD
     account = owner.OWNER['login'], owner.OWNER['id']
     before = owner.instant('1970-01-01T00:00:00Z')
 
@@ -89,8 +93,12 @@ def original(args, ctx, rows, run):
                    genesis == pin.GENESIS and claim.get('prior_claim_sha') == pin.CLAIM_SHA,
                    'Wrong successor or missing original S1 claim')
         fixed.update(resume=resume, **pin.PARENT_CLAIM_FIELDS)
-    qc.require(name == owner.claim_name(resume) and cr[0]['id'] == args.claim and
-               owner.encode(claim) == owner.encode(fixed), 'Claim does not bind this physical run, head and owner')
+        if replacement:
+            qc.require(ctx['run'] not in (pin.RUN, spent.RUN) and args.claim not in (pin.CLAIM, spent.CLAIM),
+                       'The new packet source reuses a consumed registration')
+            fixed['replaces'] = spent.PROOF
+    qc.require(name == owner.claim_name(resume, head=head) and cr[0]['id'] == args.claim and
+               cr[1].read_bytes() == owner.encode(fixed), 'Claim does not bind this physical run, head and owner')
     ticket = read(owner.ticket_name(ctx['producer_sha'], resume), claim['ticket_asset_id'], claim['ticket_sha'], start)
     ack = read(f'{owner.CAMPAIGN}-ack-{ticket["registration_nonce"]}.json', claim['collector_ack_asset_id'],
                claim['collector_ack_sha'], start)
@@ -102,31 +110,41 @@ def original(args, ctx, rows, run):
                ((ctx['ordinal'] == 1 and args.parent == args.parent_identity == genesis) or
                 (ctx['ordinal'] > 1 and genesis not in (args.parent, args.parent_identity))),
                'The supplied physical checkpoint parent differs from the selected slot')
+    if not replacement:
+        historical = spent if resume else pin
+        qc.require((head, ctx['run'], args.claim, cr[0]['bytes'], args.claim_sha,
+                    claim['ticket_asset_id'], claim['ticket_sha'], claim['collector_ack_asset_id'], claim['collector_ack_sha']) ==
+                   (historical.HEAD, historical.RUN, historical.CLAIM, historical.CLAIM_BYTES, historical.CLAIM_SHA,
+                    historical.TICKET, historical.TICKET_SHA, historical.ACK, historical.ACK_SHA),
+                   'Different physical registration for the historical packet source')
     if not resume:
         return
     qc.require(ctx['ordinal'] != 2 or (args.parent, args.parent_identity) == (pin.SHA, pin.IDENTITY),
                'Wrong original S1 archive or frontier for successor slot two')
 
-    # All three physical originals must predate this replacement. Reconstruct the exact
-    # binder bytes from the independently pinned ticket/ACK and their registration nonce.
-    prior_ref, prior_path = uploaded(rows, owner.CLAIM, 16384, args.inputs, start=before, end=start, uploader=BOT)
-    qc.require((prior_ref['id'], prior_ref['bytes'], prior_ref['sha256']) == (pin.CLAIM, pin.CLAIM_BYTES, pin.CLAIM_SHA),
-               'Different physical S1 claim')
-    prior_created = owner.instant(next(row['created_at'] for row in rows if row['id'] == pin.CLAIM))
-    original_ticket = read(owner.ticket_name(pin.HEAD, None), pin.TICKET, pin.TICKET_SHA, prior_created)
-    nonce = original_ticket['registration_nonce']
-    original_ack = read(f'{owner.CAMPAIGN}-ack-{nonce}.json', pin.ACK, pin.ACK_SHA, prior_created)
-    owner.validate_route(original_ticket, original_ack, head=pin.HEAD, genesis=pin.GENESIS,
-                         created=prior_created, now=prior_created, resume=None)
-    expected_prior = owner.holder_fields(pin.HEAD, pin.GENESIS, pin.RUN, pin.TICKET, pin.TICKET_SHA,
-                                        pin.ACK, pin.ACK_SHA, nonce)
-    prior_bytes = owner.encode(expected_prior)
-    qc.require(original_ticket['collector_ack_asset_id'] in ('lookup', pin.ACK) and
-               original_ticket['collector_ack_sha'] == pin.ACK_SHA and
-               claim['ticket_asset_id'] != pin.TICKET and claim['collector_ack_asset_id'] != pin.ACK and
-               claim['registration_nonce'] != nonce and prior_path.read_bytes() == prior_bytes and
-               owner.sha(prior_bytes) == pin.CLAIM_SHA,
-               'Original S1 registration or predecessor claim bytes differ')
+    for previous in ((pin, spent) if replacement else (pin,)):
+        previous_resume = pin.SELECTOR if previous is spent else None
+        prior_name = owner.claim_name(previous_resume, head=previous.HEAD)
+        ref, path = uploaded(rows, prior_name, 16384, args.inputs, start=before, end=start, uploader=BOT)
+        qc.require((ref['id'], ref['bytes'], ref['sha256']) == (previous.CLAIM, previous.CLAIM_BYTES, previous.CLAIM_SHA),
+                   'Different physical predecessor claim')
+        created = owner.instant(next(row['created_at'] for row in rows if row['id'] == previous.CLAIM))
+        prior_ticket = read(owner.ticket_name(previous.HEAD, previous_resume), previous.TICKET, previous.TICKET_SHA, created)
+        nonce = prior_ticket['registration_nonce']
+        prior_ack = read(f'{owner.CAMPAIGN}-ack-{nonce}.json', previous.ACK, previous.ACK_SHA, created)
+        owner.validate_route(prior_ticket, prior_ack, head=previous.HEAD, genesis=pin.GENESIS,
+                             created=created, now=created, resume=previous_resume)
+        if previous is spent:
+            holder = spent.consumed_holder(prior_ticket, prior_ack)
+        else:
+            holder = owner.holder_fields(pin.HEAD, pin.GENESIS, pin.RUN, pin.TICKET, pin.TICKET_SHA,
+                                         pin.ACK, pin.ACK_SHA, nonce)
+        raw = owner.encode(holder)
+        qc.require(prior_ticket['collector_ack_asset_id'] in ('lookup', previous.ACK) and
+                   prior_ticket['collector_ack_sha'] == previous.ACK_SHA and
+                   claim['ticket_asset_id'] != previous.TICKET and claim['collector_ack_asset_id'] != previous.ACK and
+                   claim['registration_nonce'] != nonce and path.read_bytes() == raw and owner.sha(raw) == previous.CLAIM_SHA,
+                   'Predecessor registration or claim bytes differ')
 
 
 def take(args):

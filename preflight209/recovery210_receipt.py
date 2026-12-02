@@ -11,6 +11,7 @@ import time
 import campaign
 from checkpoint209 import encode, require
 import recovery210 as pin
+import retry210
 from private_receipt import epoch, read_only
 from visibility_retry210 import check_asset_url, probe as probe_routes
 import normal
@@ -83,9 +84,13 @@ def snapshot(api):
     # The anchored provider returns the complete list. Bind the origin's records
     # and release identity without making unrelated release writes part of S1.
     scope = f'r210-{pin.RUN}-a1-s'
+    spent_scope = f'r210-{retry210.RUN}-'
     fields = ('id', 'name', 'state', 'size', 'digest', 'created_at', 'updated_at', 'browser_download_url')
-    origin_ids = {pin.CLAIM, pin.ACK, pin.TICKET}
-    origin_rows = sorted((r for r in release['assets'] if r['name'].startswith(scope) or r['id'] in origin_ids),
+    import owner
+    require(not any(r['name'] == owner.claim_name(pin.SELECTOR) for r in release['assets']),
+            'A replacement already owns the consumed S1 claim')
+    origin_ids = {pin.CLAIM, pin.ACK, pin.TICKET, retry210.CLAIM, retry210.TICKET, retry210.ACK}
+    origin_rows = sorted((r for r in release['assets'] if r['name'].startswith((scope, spent_scope)) or r['id'] in origin_ids),
                          key=lambda row: row['id'])
     require(not any(re.fullmatch(re.escape(scope)+r'(?!01)[0-9]{2}-manifest\.json(?:-retry1)?', r['name'])
                     for r in origin_rows), 'A later original checkpoint exists')

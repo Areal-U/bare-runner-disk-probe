@@ -11,6 +11,7 @@ from checkpoint209 import encode, require
 from private_receipt import PrivacyChecks, epoch, read_only
 import normal
 import owner
+import retry210
 
 
 CHECK_STEP = 'Read back the rate-limited checkpoint'
@@ -154,7 +155,7 @@ def snapshot(api, ctx, candidate, manifest):
     claim = by_id[candidate['claim']]
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
     resume = owner.resume_input(event)
-    name = owner.claim_name(resume)
+    name = owner.claim_name(resume, head=ctx['producer_sha'])
     require(claim['name'] == name and sum(a['name'] == name for a in release['assets']) == 1 and
             claim['state'] == 'uploaded' and 0 < claim['size'] <= 16384 and
             (claim['uploader']['id'],claim['uploader']['login']) == (41898282,'github-actions[bot]'),
@@ -164,6 +165,7 @@ def snapshot(api, ctx, candidate, manifest):
     content = io.BytesIO()
     api.download(claim['id'], claim['size'], digest, content)
     body = json.loads(content.getvalue())
+    retry210.check_scope(resume, ctx['producer_sha'], body)
     require(body['origin_run'] == ctx['run'] and body['producer_attempt'] == 1 and body['head'] == ctx['producer_sha']
             and body['genesis'] == os.environ['R209_GENESIS'] and body['repository_id'] == owner.REPO_ID and
             body['campaign'] == owner.CAMPAIGN and body['destination_commitment'] == owner.DESTINATION_HASH and

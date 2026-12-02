@@ -52,6 +52,10 @@ class OwnerPackets(unittest.TestCase):
         self.when = '2026-11-28T02:00:00Z'
         self.put(97,rescue.owner.CLAIM,rescue.owner.encode(claim))
         self.args.claim_sha=rescue.owner.sha(s.bytes[97])
+        self.enterContext(patch.multiple(rescue.pin, HEAD=n['producer_sha'], RUN=n['run'], CLAIM=97,
+                         CLAIM_BYTES=len(s.bytes[97]), CLAIM_SHA=self.args.claim_sha,
+                         TICKET=s.ticket_id, TICKET_SHA=claim['ticket_sha'],
+                         ACK=s.ack_id, ACK_SHA=claim['collector_ack_sha']))
         self.stem = f'r210-{n["run"]}-a1-s01-'
         self.put(301,self.stem+'packet-outcome.json',json.dumps(n,sort_keys=True).encode('ascii'))
         self.args.outcome_sha=rescue.owner.sha(s.bytes[301])
@@ -174,53 +178,67 @@ class OwnerPackets(unittest.TestCase):
 
 
 class SuccessorRegistration(unittest.TestCase):
-    """Exercise the registration gate with all six physical-style files in an isolated owner directory."""
+    """Read each historical and current claim, ticket and ACK from the same captured Draft."""
 
     def setUp(self):
         import tempfile
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        owner, pin = rescue.owner, rescue.pin
-        previous, current = Service(), Service()
-        self.enterContext(patch.object(owner, 'DESTINATION_HASH', owner.sha(owner.encode(previous.dest))))
-        self.enterContext(patch.object(owner, 'OWNER_WORK_SHA', owner.sha(previous.ticket['owner_receiver_work'].encode())))
-        previous.ticket_id, previous.ack_id = pin.TICKET, pin.ACK
-        current.ticket_id, current.ack_id = 70, 71
+        owner, pin, spent = rescue.owner, rescue.pin, rescue.spent
+        self.enterContext(patch.object(owner, 'DESTINATION_HASH', owner.sha(owner.encode(Service().dest))))
+        self.enterContext(patch.object(owner, 'OWNER_WORK_SHA', owner.sha(b'private-test-work')))
         self.head = 'a'*40
-        for s, nonce, head, resume in ((previous,'1'*32,pin.HEAD,None),(current,'2'*32,self.head,pin.SELECTOR)):
-            s.nonce = nonce
-            for doc in (s.ticket, s.ack):
-                doc.update(head=head, genesis=pin.GENESIS, resume=resume, registration_nonce=nonce)
-            s.deposit()
-        prior_ticket_sha=owner.sha(previous.bytes[pin.TICKET])
-        prior_ack_sha=owner.sha(previous.bytes[pin.ACK])
-        self.prior = owner.holder_fields(pin.HEAD,pin.GENESIS,pin.RUN,pin.TICKET,prior_ticket_sha,
-                                        pin.ACK,prior_ack_sha,previous.nonce)
-        prior_bytes=owner.encode(self.prior)
-        previous.put(pin.CLAIM,owner.CLAIM,prior_bytes,'2026-11-27T23:00:00Z')
-        self.enterContext(patch.multiple(pin, TICKET_SHA=prior_ticket_sha, ACK_SHA=prior_ack_sha,
-                     CLAIM_SHA=owner.sha(prior_bytes), CLAIM_BYTES=len(prior_bytes),
-                     PARENT_CLAIM_FIELDS=dict(prior_claim_asset_id=pin.CLAIM, prior_claim_sha=owner.sha(prior_bytes))))
-        self.claim = owner.holder_fields(self.head,pin.GENESIS,75,current.ticket_id,owner.sha(current.bytes[current.ticket_id]),
-                                        current.ack_id,owner.sha(current.bytes[current.ack_id]),current.nonce)
-        self.claim.update(resume=pin.SELECTOR,prior_claim_asset_id=pin.CLAIM,prior_claim_sha=pin.CLAIM_SHA)
-        claim_bytes=owner.encode(self.claim)
-        current.put(72,owner.claim_name(pin.SELECTOR),claim_bytes,'2026-11-28T01:00:00Z')
-        self.rows=previous.assets+current.assets
-        for row in self.rows:
-            aid=row['id']
-            row.update(url=f'https://api.github.com/repos/{owner.REPO}/releases/assets/{aid}',updated_at=row['created_at'])
-            if aid in (72,pin.CLAIM):
-                row['uploader']=dict(login=rescue.BOT[0],id=rescue.BOT[1])
-            data=previous.bytes[aid] if aid in previous.bytes else current.bytes[aid]
-            (self.root/f'{aid}.bin').write_bytes(data)
-        self.run=dict(created_at='2026-11-28T00:01:00Z',updated_at='2026-11-28T03:00:00Z')
-        self.args=SimpleNamespace(inputs=self.root,run=75,slot=2,head=self.head,claim=72,claim_sha=owner.sha(claim_bytes),
-                                  parent=pin.SHA,parent_identity=pin.IDENTITY)
+        self.rows = []
+        for index, (head, run, ticket, ack, claim_id, when) in enumerate([
+            (pin.HEAD, pin.RUN, pin.TICKET, pin.ACK, pin.CLAIM, '2026-11-27T21:00:00Z'),
+            (spent.HEAD, spent.RUN, spent.TICKET, spent.ACK, spent.CLAIM, '2026-11-27T23:00:00Z'),
+            (self.head, 75, 70, 71, 72, '2026-11-28T01:00:00Z'),
+        ]):
+            service = Service()
+            service.ticket_id, service.ack_id = ticket, ack
+            service.nonce = str(index+1)*32
+            resume = pin.SELECTOR if index else None
+            for doc in (service.ticket, service.ack):
+                doc.update(head=head, genesis=pin.GENESIS, resume=resume, registration_nonce=service.nonce)
+                if index == 2:
+                    doc['replaces'] = spent.PROOF
+            service.deposit()
+            ticket_sha, ack_sha = owner.sha(service.bytes[ticket]), owner.sha(service.bytes[ack])
+            holder = owner.holder_fields(head, pin.GENESIS, run, ticket, ticket_sha, ack, ack_sha, service.nonce)
+            if index:
+                holder.update(resume=pin.SELECTOR, **pin.PARENT_CLAIM_FIELDS)
+            if index == 2:
+                holder['replaces'] = spent.PROOF
+            data = owner.encode(holder)
+            digest = owner.sha(data)
+            service.put(claim_id, owner.claim_name(resume, head=head), data, when)
+            for row in service.assets:
+                aid = row['id']
+                if aid == claim_id:
+                    row['uploader'] = dict(login=rescue.BOT[0], id=rescue.BOT[1])
+                if aid == ticket:
+                    row['name'] = owner.ticket_name(head, resume)
+                row.update(url=f'https://api.github.com/repos/{owner.REPO}/releases/assets/{aid}', updated_at=row['created_at'])
+                (self.root/f'{aid}.bin').write_bytes(service.bytes[aid])
+            self.rows += service.assets
+            if index < 2:
+                source = pin if index == 0 else spent
+                self.enterContext(patch.multiple(source, TICKET_SHA=ticket_sha, ACK_SHA=ack_sha,
+                                                 CLAIM_SHA=digest, CLAIM_BYTES=len(data)))
+                if index == 0:
+                    self.enterContext(patch.object(pin, 'PARENT_CLAIM_FIELDS',
+                        dict(prior_claim_asset_id=pin.CLAIM, prior_claim_sha=digest)))
+                else:
+                    self.enterContext(patch.object(spent, 'PROOF', dict(spent.PROOF, claim_sha256=digest)))
+            else:
+                self.claim = holder
+                self.args = SimpleNamespace(inputs=self.root, run=run, slot=2, head=head, claim=claim_id,
+                                            claim_sha=digest, parent=pin.SHA, parent_identity=pin.IDENTITY)
+        self.run = dict(created_at='2026-11-28T00:01:00Z', updated_at='2026-11-28T03:00:00Z')
 
     def validate(self):
         rescue.original(self.args,rescue.qc.origin(self.args),self.rows,self.run)
 
-    def test_successor_documents_bind_both_registrations_and_s2_parent(self):
+    def test_replacement_documents_bind_three_registrations_and_s2_parent(self):
         self.validate()
         pin=rescue.pin
         for key in ('parent','parent_identity'):
@@ -249,9 +267,57 @@ class SuccessorRegistration(unittest.TestCase):
             path.write_bytes(saved)
 
     def test_replaced_or_missing_original_claim_ticket_or_ack_fails_closed(self):
-        for aid in (rescue.pin.CLAIM,rescue.pin.TICKET,rescue.pin.ACK,70,71):
+        for aid in (rescue.pin.CLAIM, rescue.pin.TICKET, rescue.pin.ACK,
+                    rescue.spent.CLAIM, rescue.spent.TICKET, rescue.spent.ACK, 70, 71):
             with self.subTest(id=aid):
                 doc=json.loads((self.root/f'{aid}.bin').read_bytes())
-                self.mutate(aid,doc|{'registration_nonce':'3'*32})
+                self.mutate(aid,doc|{'registration_nonce':'9'*32})
                 with patch.object(self,'rows',[r for r in self.rows if r['id']!=aid]), self.assertRaises(ValueError):
+                    self.validate()
+
+    def test_historical_packet_requires_the_consumed_source_ids(self):
+        spent = rescue.spent
+        historical = dict(run=spent.RUN, head=spent.HEAD, claim=spent.CLAIM, claim_sha=spent.CLAIM_SHA)
+        with patch.dict(self.args.__dict__, historical), patch.dict(self.run, created_at='2026-11-27T22:00:00Z'):
+            self.validate()
+            with patch.object(self.args, 'run', 75), self.assertRaises(ValueError):
+                self.validate()
+            self.mutate(spent.CLAIM, self.claim)
+
+    def test_current_source_refuses_absent_or_mixed_replacement(self):
+        self.mutate(72, {k: v for k, v in self.claim.items() if k != 'replaces'})
+        for change in (dict(run=rescue.pin.RUN), dict(attempt=True), dict(claim_asset_id=rescue.pin.CLAIM),
+                       dict(claim_sha256=rescue.pin.CLAIM_SHA)):
+            with self.subTest(change=change):
+                self.mutate(72, dict(self.claim, replaces=dict(rescue.spent.PROOF, **change)))
+        with patch.object(self.args, 'run', rescue.spent.RUN), self.assertRaises(ValueError):
+            self.validate()
+        row = next(r for r in self.rows if r['id'] == 72)
+        with patch.dict(row, name=rescue.owner.claim_name(rescue.pin.SELECTOR, head=rescue.spent.HEAD)), self.assertRaises(ValueError):
+            self.validate()
+
+    def test_rebound_current_ticket_and_ack_must_each_name_spent_claim(self):
+        from contextlib import ExitStack
+        owner, spent = rescue.owner, rescue.spent
+        for documents in ((70,), (71,), (70,71)):
+            with self.subTest(documents=documents), ExitStack() as stack:
+                def replace(aid, doc):
+                    raw = owner.encode(doc)
+                    digest = owner.sha(raw)
+                    path = self.root/f'{aid}.bin'
+                    stack.callback(path.write_bytes, path.read_bytes())
+                    path.write_bytes(raw)
+                    row = next(r for r in self.rows if r['id'] == aid)
+                    stack.enter_context(patch.dict(row, size=len(raw), digest='sha256:'+digest))
+                    return digest
+                ack = json.loads((self.root/'71.bin').read_bytes())
+                ticket = json.loads((self.root/'70.bin').read_bytes())
+                if 71 in documents:
+                    ack.pop('replaces')
+                if 70 in documents:
+                    ticket['replaces'] = dict(spent.PROOF, attempt=True)
+                ack_sha = replace(71, ack)
+                ticket_sha = replace(70, dict(ticket, collector_ack_sha=ack_sha))
+                self.args.claim_sha = replace(72, dict(self.claim, ticket_sha=ticket_sha, collector_ack_sha=ack_sha))
+                with self.assertRaises(ValueError):
                     self.validate()

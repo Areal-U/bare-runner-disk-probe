@@ -19,6 +19,8 @@ class ReviewedDispatch(unittest.TestCase):
         self.jobs = dict(total_count=3, jobs=[dict(base, id=i, name=name, conclusion=result)
                          for i, (name, result) in enumerate([(names[0], 'success'), (names[1], 'success'),
                                                              ('slot01', 'skipped')], 1)])
+        self.check = next(job for job in self.jobs['jobs'] if job['name'] == 'Check the certified S1 and fixed build inputs')
+        self.check['steps'] = [dict(name=review.TRANSPORT_REVIEW, status='completed', conclusion='success')]
 
     def verify(self):
         prefix = 'actions/runs/' + str(self.run_id)
@@ -29,6 +31,11 @@ class ReviewedDispatch(unittest.TestCase):
 
     def test_successful_review_and_only_skipped_optional_jobs(self):
         self.verify()
+
+    def test_skipped_transport_does_not_certify_a_recovery_review(self):
+        self.check['steps'][0]['conclusion'] = 'skipped'
+        with self.assertRaisesRegex(ValueError, 'transfer was not verified'):
+            self.verify()
 
     def test_skipped_or_duplicate_evidence_cannot_authorize_production(self):
         first = self.jobs['jobs'][0]

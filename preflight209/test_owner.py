@@ -45,9 +45,8 @@ class Service:
     def deposit(self):
         self.put(self.ack_id, 'bare-personal-210-ack-' + self.nonce + '.json', owner.encode(self.ack))
         self.ticket['collector_ack_sha'] = owner.sha(self.bytes[self.ack_id])
-        suffix = f"-after-{self.ticket['resume']['origin_run']}" if self.ticket['resume'] else ''
         self.ticket['collector_ack_asset_id'] = self.ack_id
-        self.put(self.ticket_id, f'bare-personal-210-{self.ticket["head"]}{suffix}-ticket.json', owner.encode(self.ticket))
+        self.put(self.ticket_id, owner.ticket_name(self.ticket['head'],self.ticket['resume']), owner.encode(self.ticket))
 
     def draft(self, rid):
         assert rid == owner.RELEASE_ID

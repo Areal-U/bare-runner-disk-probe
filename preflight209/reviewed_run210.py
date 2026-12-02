@@ -6,6 +6,7 @@ import re
 import subprocess
 
 from checkpoint209 import require
+from recovery210 import REVIEW_REF
 
 
 REPO = 'Areal-U/bare-runner-disk-probe'
@@ -13,7 +14,8 @@ REPO_ID = 1450926240
 OWNER_ID = 292261483
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
 INPUT_REVIEW = 'bare-personal-2.0.10-preflight.1'
-CHECKPOINT_REVIEW = 'bare-personal-2.0.10-s1-review.1'
+CHECKPOINT_REVIEW = REVIEW_REF.removeprefix('refs/heads/')
+TRANSPORT_REVIEW = 'Verify sealed S2 transfer and independent recovery with pinned clients'
 SOURCE_REVIEW_RUN = 46828225693
 ORIGINAL_HEAD = '4904bd12695f0e0c0bf8d858f15895e385ed8655'
 INPUT_JOBS = {
@@ -54,6 +56,10 @@ def verify_run(run_id, head, branch, mode, expected_jobs, read=get):
                 and job['status'] == 'completed' and job['conclusion'] in ('success', 'skipped'),
                 'Unexpected verification job identity or result')
         if job['conclusion'] == 'success':
+            if mode == 'verify-checkpoint' and job['name'] == 'Check the certified S1 and fixed build inputs':
+                steps = [s for s in job['steps'] if s['name'] == TRANSPORT_REVIEW]
+                require(len(steps) == 1 and (steps[0]['status'], steps[0]['conclusion']) == ('completed', 'success'),
+                        'The resumed S2 transfer was not verified on the reviewed commit')
             passed.append(job['name'])
     require(len(passed) == len(expected_jobs) and set(passed) == expected_jobs,
             'Missing or duplicate physical verification job')
