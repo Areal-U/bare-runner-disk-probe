@@ -1,68 +1,37 @@
-name: Bare Personal 2.0.9 ARM64
-run-name: Bare Personal 2.0.9 ARM64 build
+name: Bare Personal 2.0.10 ARM64
+run-name: Bare Personal 2.0.10 ARM64 ${{ inputs.mode }}
 'on':
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        description: Create the personal ARM64 APK
+        description: Build the APK or verify the fixed release inputs
         options:
         - build-apk
-        - verify-checkpoint
+        - verify-inputs
         default: build-apk
+      preflight_run_id:
+        description: Production only. Successful input verification run on the same commit
+        type: string
       owner_alias_sha:
-        description: SHA-256 of the owner-observed Draft tag after saving this ticket
+        description: Production only. Owner-observed Draft tag digest
         type: string
-        required: true
       ticket_id:
+        description: Production only. Exact asset ID or digest-bound lookup
         type: string
-        description: Immutable owner ticket asset ID or lookup by verified digest
-        required: true
       ticket_sha:
+        description: Production only. SHA-256 of the new owner ticket
         type: string
-        description: Owner ticket SHA-256
-        required: true
-      resume:
-        type: string
-        description: Empty for cold build, or a verified prior 2.0.9 recovery selector
-        required: false
 permissions: {}
 concurrency:
-  group: bare-personal-209-production
+  group: bare-personal-210-production
   cancel-in-progress: false
+env:
+  BARE_GENERATION: 2.0.10
+  R28_HEAD_SHA: ${{ github.sha }}
 jobs:
-  checkpoint-privacy:
-    name: Verify original private checkpoint receipt
-    runs-on: ubuntu-24.04
-    timeout-minutes: 85
-    permissions:
-      contents: write
-      actions: read
-    env:
-      VERIFY_ORIGINAL: ${{ inputs.resume != '' && (fromJSON(inputs.resume).origin_run == 46321411129 || fromJSON(inputs.resume).origin_run == 46391299493 || fromJSON(inputs.resume).origin_run == 46480377137) }}
-      BARE_GENERATION: 2.0.9
-      R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
-    outputs:
-      receipt: ${{ steps.check.outputs.receipt }}
-    steps:
-    - name: Select the existing admission for other inputs
-      if: env.VERIFY_ORIGINAL != 'true'
-      run: echo 'This input uses its regular admission checks.'
-    - if: env.VERIFY_ORIGINAL == 'true'
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      with:
-        ref: ${{ github.sha }}
-        persist-credentials: false
-    - if: env.VERIFY_ORIGINAL == 'true'
-      run: python3 preflight28/transport/prepare.py tools
-    - id: check
-      if: env.VERIFY_ORIGINAL == 'true'
-      name: Read all private objects and verify all anonymous download routes
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: python3 preflight209/private_receipt.py
   admit:
-    needs: checkpoint-privacy
+    if: ${{ inputs.mode == 'build-apk' }}
     name: Verify new generation and bind owner registration
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -70,9 +39,7 @@ jobs:
       contents: write
       actions: read
     env:
-      BARE_GENERATION: 2.0.9
       R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
-      R28_HEAD_SHA: ${{ github.sha }}
     outputs:
       ordinal: ${{ steps.source.outputs.ordinal }}
       parent: ${{ steps.source.outputs.parent }}
@@ -86,71 +53,236 @@ jobs:
       with:
         ref: ${{ github.sha }}
         persist-credentials: false
-    - name: Stage pinned private transfer client
-      run: python3 preflight28/transport/prepare.py tools
-    - name: Select fresh source or independently re-read approved private predecessor
+    - name: Select the fresh release source
       id: source
+      run: python3 preflight209/campaign.py start
+    - name: Check the tested release commit and exact verification jobs before consuming the ticket
       env:
         GH_TOKEN: ${{ github.token }}
-        R209_RESUME: ${{ inputs.resume }}
-        R209_MODE: ${{ inputs.mode }}
-        R209_CHECKPOINT_RECEIPT: ${{ needs.checkpoint-privacy.outputs.receipt }}
-      run: python3 preflight209/campaign.py start
+        PREFLIGHT: ${{ inputs.preflight_run_id }}
+      run: |
+        set -euo pipefail
+        [[ $PREFLIGHT =~ ^[1-9][0-9]{0,18}$ && $PREFLIGHT != "$GITHUB_RUN_ID" ]]
+        review_branch=bare-personal-2.0.10-preflight.1
+        api="repos/$GITHUB_REPOSITORY"
+        git fetch --quiet --depth=1 --no-tags origin "refs/heads/$review_branch"
+        [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$GITHUB_SHA" ]]
+        gh api "$api/actions/runs/$PREFLIGHT" | jq -e --arg sha "$GITHUB_SHA" --arg review_branch "$review_branch" '
+          .head_sha == $sha and .head_branch == $review_branch and .run_attempt == 1 and
+          .repository.id == 1450926240 and .head_repository.id == 1450926240 and
+          .actor.id == 292261483 and .event == "workflow_dispatch" and
+          .path == ".github/workflows/bare-checkpoint-transfer.yml" and
+          .status == "completed" and .conclusion == "success"' >/dev/null
+        gh api "$api/actions/runs/$PREFLIGHT/attempts/1/jobs?per_page=100" |
+          jq -e --arg sha "$GITHUB_SHA" --arg run "$PREFLIGHT" '
+            .total_count == (.jobs | length) and
+            ([.jobs[] | select(.conclusion == "success" and .head_sha == $sha and
+              .run_attempt == 1 and (.run_id | tostring) == $run) | .name] | sort) ==
+            (["Verify 2.0.10 inputs on a standard runner", "Issue finite reads of both verified Ubuntu inputs",
+              "Restore and verify the sample on a fresh runner"] | sort)' >/dev/null
+    - name: Stage pinned private transfer client
+      run: python3 preflight28/transport/prepare.py tools
     - name: Bind the independently registered private destination
-      if: ${{ inputs.mode == 'build-apk' }}
       env:
         GH_TOKEN: ${{ github.token }}
         TICKET: ${{ inputs.ticket_id }}
         TICKET_SHA: ${{ inputs.ticket_sha }}
         R209_GENESIS: ${{ steps.source.outputs.genesis }}
       run: python3 preflight209/owner.py bind --ticket-id "$TICKET" --ticket-sha "$TICKET_SHA" --genesis "$R209_GENESIS"
-  verify-restore:
-    name: Verify source inputs and Siso frontier on an independent runner
-    needs: admit
-    if: ${{ inputs.mode == 'verify-checkpoint' && github.ref == 'refs/heads/bare-209-s7-qc-recovery-20261201' }}
+  verify-inputs:
+    if: ${{ inputs.mode == 'verify-inputs' }}
+    name: Verify 2.0.10 inputs on a standard runner
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 95
     permissions:
-      contents: write
+      contents: read
       actions: read
-    env:
-      BARE_GENERATION: 2.0.9
-      R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
-      R28_HEAD_SHA: ${{ github.sha }}
-      R28_SLOT: ${{ needs.admit.outputs.ordinal }}
-      R28_PARENT_RUN: ${{ needs.admit.outputs.origin }}
-      R28_PARENT_MANIFEST: ${{ needs.admit.outputs.manifest }}
-      R28_PARENT_MANIFEST_SHA: ${{ needs.admit.outputs.manifest_sha }}
-      R28_PARENT_SHA: ${{ needs.admit.outputs.parent }}
-      R28_PARENT_IDENTITY: ${{ needs.admit.outputs.parent_identity }}
-      R209_GENESIS: ${{ needs.admit.outputs.genesis }}
+    env: &trial_env
+      R28_STORAGE_CEILING: '51539607552'
+      R28_RELAY_BYTE_CEILING: ${{ vars.R28_RELAY_BYTE_CEILING }}
+      R209_APT_SCOPED: 'true'
+      R28_SLOT: '1'
+    outputs:
+      sample_id: ${{ steps.sample.outputs.artifact-id }}
+      receipt_sha: ${{ steps.check.outputs.receipt_sha }}
+      genesis: ${{ steps.source.outputs.genesis }}
     steps:
-    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+    - &checkout
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       with:
         ref: ${{ github.sha }}
         persist-credentials: false
-    - run: python3 preflight28/transport/prepare.py tools
+    - &validate_trial
+      name: Bind the verification to the initial attempt on the reviewed branch
+      id: source
+      env:
+        PREFLIGHT: ${{ inputs.preflight_run_id }}
+        ALIAS_SHA: ${{ inputs.owner_alias_sha }}
+        TICKET: ${{ inputs.ticket_id }}
+        TICKET_SHA: ${{ inputs.ticket_sha }}
+      run: |
+        set -euo pipefail
+        [[ -z $PREFLIGHT && -z $ALIAS_SHA && -z $TICKET && -z $TICKET_SHA ]]
+        python3 preflight209/campaign.py start
+    - &trial_expiry
+      name: Fix storage expiry from this verification run's creation time
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+        until=$(( $(date -ud "$created" +%s) + 2*86400 ))
+        echo "R28_STORAGE_UNTIL=$until" >> "$GITHUB_ENV"
     - name: Prepare the standard disposable runner disk
       run: bash preflight28/bridge/host_space.sh
-    - name: Read the same generation and its original claim
+    - name: Create the recipient key on the build runner
+      env:
+        JOB_READ_TOKEN: ${{ github.token }}
+        R209_GENESIS: ${{ steps.source.outputs.genesis }}
+      run: python3 -I preflight209/apt_input_lease.py trial-key
+    - name: Admit the public recipient and physical job record
       env:
         GH_TOKEN: ${{ github.token }}
-      run: python3 preflight209/private_restore_trial.py fetch
-    - name: Issue finite Ubuntu reads to this trial recipient
-      timeout-minutes: 4
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: python3 -I preflight209/apt_input_lease.py trial-issue
-    - name: Open the recipient-bound input and receive both Ubuntu archives
+      run: python3 preflight209/admit.py peer "$RUNNER_TEMP"/bare-ubuntu-lease-test/{public.pem,holder.json}
+    - name: Deposit only the public recipient and binding
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: bare-210-inputs-key-${{ github.run_id }}-a1
+        path: |
+          ${{ runner.temp }}/bare-ubuntu-lease-test/public.pem
+          ${{ runner.temp }}/bare-ubuntu-lease-test/holder.json
+        if-no-files-found: error
+        overwrite: false
+        retention-days: 1
+        compression-level: 0
+    - name: Find the sealed Ubuntu input descriptor
+      id: peer
       timeout-minutes: 10
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EXPECTED: bare-210-inputs-descriptor-${{ github.run_id }}-a1
+      run: &find_peer |
+        set -euo pipefail
+        until=$(( SECONDS + 540 ))
+        while (( SECONDS < until )); do
+          inventory=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$EXPECTED&per_page=2")
+          count=$(jq -er 'select(.total_count == (.artifacts | length)) | .total_count' <<< "$inventory")
+          if [[ $count == 0 ]]; then sleep 10; continue; fi
+          id=$(jq -er --arg name "$EXPECTED" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '
+            select(.total_count == 1) | .artifacts[0] |
+            select(.name == $name and .expired == false and (.expires_at | fromdateiso8601) > now
+              and (.size_in_bytes > 0 and .size_in_bytes < 1048576)
+              and (.digest | test("^sha256:[0-9a-f]{64}$"))
+              and .workflow_run.head_sha == $sha and (.workflow_run.id | tostring) == $run) | .id' <<< "$inventory")
+          [[ $id =~ ^[1-9][0-9]*$ ]]
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          exit 0
+        done
+        echo "Timed out waiting for $EXPECTED" >&2
+        exit 1
+    - name: Fetch the sealed descriptor by immutable ID
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ steps.peer.outputs.id }}
+        path: ${{ runner.temp }}/bare-ubuntu-lease-test
+        merge-multiple: true
+    - name: Receive both signed Ubuntu inputs without repository credentials
+      env:
+        R209_GENESIS: ${{ steps.source.outputs.genesis }}
       run: python3 -I preflight209/apt_input_lease.py trial-receive
     - name: Prepare pinned Chromium, official patches, tools and Personal resources
-      timeout-minutes: 60
-      env:
-        R209_APT_SCOPED: 'true'
+      timeout-minutes: 80
       run: bash preflight209/setup.sh
-    - name: Compare all restored inputs and plan the normal APK target
-      run: bash preflight209/worker.sh --verify-source-restore
+    - name: Plan the normal APK target and produce a public restore sample
+      id: check
+      env:
+        R209_GENESIS: ${{ steps.source.outputs.genesis }}
+        R28_PARENT_SHA: ${{ steps.source.outputs.genesis }}
+        R28_PARENT_IDENTITY: ${{ steps.source.outputs.genesis }}
+      run: bash preflight209/worker.sh --verify-inputs
+    - name: Admit the public sample
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 preflight209/admit.py peer "$RUNNER_TEMP"/bare-210-input-check/{receipt.json,sample.tar.zst}
+    - name: Publish the public restore sample
+      id: sample
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: bare-210-inputs-sample-${{ github.run_id }}-a1
+        path: |
+          ${{ runner.temp }}/bare-210-input-check/receipt.json
+          ${{ runner.temp }}/bare-210-input-check/sample.tar.zst
+        if-no-files-found: error
+        overwrite: false
+        retention-days: 1
+        compression-level: 0
+  issue-inputs:
+    if: ${{ inputs.mode == 'verify-inputs' }}
+    name: Issue finite reads of both verified Ubuntu inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env: *trial_env
+    steps:
+    - *checkout
+    - *validate_trial
+    - *trial_expiry
+    - name: Find the ordinary runner's public recipient
+      id: peer
+      timeout-minutes: 10
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EXPECTED: bare-210-inputs-key-${{ github.run_id }}-a1
+      run: *find_peer
+    - name: Acquire the exact public recipient and physical job identity
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ steps.peer.outputs.id }}
+        path: ${{ runner.temp }}/bare-ubuntu-lease-test
+        merge-multiple: true
+    - name: Issue read descriptors bound to the authenticated recipient
+      env:
+        GH_TOKEN: ${{ github.token }}
+        JOB_READ_TOKEN: ${{ github.token }}
+        R209_GENESIS: ${{ steps.source.outputs.genesis }}
+      run: python3 -I preflight209/apt_input_lease.py trial-issue
+    - name: Admit the sealed descriptor
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 preflight209/admit.py peer "$RUNNER_TEMP/bare-ubuntu-lease-test/input.cms"
+    - name: Publish only the sealed descriptor
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: bare-210-inputs-descriptor-${{ github.run_id }}-a1
+        path: ${{ runner.temp }}/bare-ubuntu-lease-test/input.cms
+        if-no-files-found: error
+        overwrite: false
+        retention-days: 1
+        compression-level: 0
+  readback:
+    if: ${{ inputs.mode == 'verify-inputs' }}
+    name: Restore and verify the sample on a fresh runner
+    needs: [verify-inputs, issue-inputs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+    - *checkout
+    - name: Fetch the sample by the producer's exact Artifact ID
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ needs.verify-inputs.outputs.sample_id }}
+        path: ${{ runner.temp }}/bare-210-input-check
+        merge-multiple: true
+    - name: Verify the independent receipt, all bytes and restored content
+      env:
+        RECEIPT_SHA: ${{ needs.verify-inputs.outputs.receipt_sha }}
+        R209_GENESIS: ${{ needs.verify-inputs.outputs.genesis }}
+      run: python3 preflight209/verify_inputs.py readback "$RUNNER_TEMP/bare-210-input-check" --receipt-sha "$RECEIPT_SHA"
   slot01:
     if: ${{ inputs.mode == 'build-apk' }}
     needs: admit

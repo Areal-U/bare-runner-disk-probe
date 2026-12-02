@@ -1,11 +1,7 @@
-name: Bare Personal 2.0.9 physical interval
+name: Bare Personal 2.0.10 physical interval
 'on':
   workflow_call:
     inputs:
-      relay_trial:
-        type: boolean
-        required: false
-        default: false
       ordinal:
         type: string
         required: true
@@ -53,9 +49,8 @@ name: Bare Personal 2.0.9 physical interval
         value: ${{ jobs.certify.outputs.artifact }}
 permissions: {}
 env:
-  R209_APT_SCOPED: ${{ !inputs.relay_trial && github.event.inputs.mode == 'build-apk' && github.event.inputs.resume != '' && (fromJSON(github.event.inputs.resume).origin_run == 46321411129 || fromJSON(github.event.inputs.resume).origin_run == 46391299493 || fromJSON(github.event.inputs.resume).origin_run == 46480377137) }}
-  R209_RELAY_TRIAL: ${{ inputs.relay_trial }}
-  BARE_GENERATION: 2.0.9
+  R209_APT_SCOPED: 'true'
+  BARE_GENERATION: 2.0.10
   R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
   R28_HEAD_SHA: ${{ github.sha }}
   R28_SLOT: ${{ inputs.ordinal }}
@@ -64,7 +59,6 @@ env:
   R28_PARENT_RUN: ${{ inputs.origin }}
   R28_PARENT_MANIFEST: ${{ inputs.manifest }}
   R28_PARENT_MANIFEST_SHA: ${{ inputs.manifest_sha }}
-  R209_NORMAL_CHECKPOINT_ROUTE: ${{ inputs.relay_trial && github.event.inputs.normal_checkpoint_route == 'true' }}
   R209_GENESIS: ${{ inputs.genesis }}
   R28_OWNER_RECIPIENT: age1t69raxytlqula36e8w0tm6p3ezt49ztwnrtz8k57h6mvpwfguy7sjmr4yx
   R28_PARENT_READBACK_ONLY: 'false'
@@ -96,16 +90,11 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         TICKET: ${{ inputs.ticket_id }}
         TICKET_SHA: ${{ inputs.ticket_sha }}
-      run: |
-        if [[ "$R209_RELAY_TRIAL" == true ]]; then
-          python3 preflight209/relay_trial.py lease
-        else
-          python3 preflight209/owner.py lease --ticket-id "$TICKET" --ticket-sha "$TICKET_SHA" --genesis "$R209_GENESIS"
-        fi
+      run: python3 preflight209/owner.py lease --ticket-id "$TICKET" --ticket-sha "$TICKET_SHA" --genesis "$R209_GENESIS"
   compile-probe:
     needs: lease
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.relay_trial && 50 || 350 }}
+    timeout-minutes: 350
     env:
       R28_COLLECTION_CLAIM: ${{ needs.lease.outputs.claim }}
       R28_STORAGE_CEILING: ${{ needs.lease.outputs.storage_ceiling }}
@@ -117,13 +106,6 @@ jobs:
       contents: read
       actions: read
     outputs:
-      trial_manifest: ${{ steps.worker.outputs.trial_manifest }}
-      trial_manifest_sha: ${{ steps.worker.outputs.trial_manifest_sha }}
-      trial_apk_gate: ${{ steps.terminal_gate.outputs.recorded_apk_denial }}
-      trial_first_put: ${{ steps.sealed.outcome }}
-      trial_retry_put: ${{ steps.sealed_retry.outcome }}
-      trial_sha: ${{ steps.worker.outputs.trial_sha }}
-      trial_identity: ${{ steps.worker.outputs.trial_identity }}
       kind: ${{ steps.worker.outputs.kind }}
       terminal: ${{ steps.terminal_1.outputs.artifact_id || steps.terminal_2.outputs.artifact_id || steps.terminal_final.outputs.artifact_id }}
       cache_key: ${{ steps.cache_pre.outputs.cache_key }}
@@ -224,60 +206,25 @@ jobs:
         python3 preflight209/checkpoint_packets.py stage-tools
         python3 preflight209/checkpoint_send.py preflight
     - name: Receive both scoped Ubuntu inputs with the ordinary recipient
-      if: env.R209_APT_SCOPED == 'true'
       timeout-minutes: 10
       run: python3 -I preflight209/apt_input_lease.py receive
-    - name: Restore the six pinned public Ubuntu packages
-      if: ${{ !inputs.relay_trial && env.R209_APT_SCOPED != 'true' }}
-      timeout-minutes: 4
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: python3 -I preflight209/read_six_pack.py
     - name: Prepare pinned Chromium, official patches, tools and Personal resources
       timeout-minutes: 80
-      if: ${{ !inputs.relay_trial }}
       run: bash preflight209/setup.sh
-    - name: Prepare the normal segment paths on this fresh checkpoint-trial VM
-      if: ${{ inputs.relay_trial && github.event.inputs.normal_checkpoint_route == 'true' }}
-      run: |
-        set -euo pipefail
-        for dir in /work/chromium/src /home/builder/depot_tools /exchange; do
-          [[ ! -e "$dir" && ! -L "$dir" ]]
-          sudo -n install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "$dir"
-        done
-        mkdir -m 0700 /exchange/slot209
-    - name: Prepare public-key encryption for the diagnostic terminal
-      if: ${{ inputs.relay_trial && inputs.ordinal == '2' }}
-      timeout-minutes: 3
-      run: |
-        if ! command -v age >/dev/null; then
-          sudo -n apt-get -qq -o Acquire::Retries=2 update
-          sudo -n apt-get -qq --no-install-recommends install -y age
-        fi
     - name: Compile on the reviewed normal entry and freeze its actual frontier
       id: worker
       env:
-        TRIAL_READ_TOKEN: ${{ inputs.relay_trial && github.token || '' }}
         R209_SENDER_UNTIL: ${{ steps.peer_acquire.outputs.sender_outcome_deadline }}
         R209_FALLBACK_SECONDS: ${{ steps.packet_preflight.outputs.fallback_seconds }}
         R209_COMPILE_DISK_FLOOR: ${{ steps.packet_preflight.outputs.compile_disk_floor }}
-      run: |
-        if [[ "$R209_RELAY_TRIAL" == true ]]; then
-          if [[ "$R28_SLOT" == 1 ]]; then trial_op=candidate; else trial_op=restore; fi
-          GH_TOKEN="$TRIAL_READ_TOKEN" python3 preflight209/relay_trial.py "$trial_op"
-        else
-          bash preflight209/worker.sh
-        fi
+      run: bash preflight209/worker.sh
     - name: Verify storage at terminal upload
       env:
         GH_TOKEN: ${{ github.token }}
       if: ${{ steps.worker.outputs.kind == 'apk' }}
       run: |-
-        if [[ "$R209_RELAY_TRIAL" == true ]]; then
-          exec python3 preflight209/relay_trial.py terminal-gate
-        fi
         p="$RUNNER_TEMP/bare-official/exchange/slot209/owner"
-        python3 preflight209/admit.py terminal "$p"/{Bare-Personal-2.0.9-arm64-v8a.tar.age,seal.json}
+        python3 preflight209/admit.py terminal "$p"/{Bare-Personal-2.0.10-arm64-v8a.tar.age,seal.json}
       id: terminal_gate
       continue-on-error: true
     - name: Publish owner-encrypted APK only
@@ -287,7 +234,7 @@ jobs:
       continue-on-error: true
       timeout-minutes: 7
       with:
-        name: bare-personal-209-owner-${{ github.run_id }}-a1-s${{ inputs.ordinal }}
+        name: bare-personal-210-owner-${{ github.run_id }}-a1-s${{ inputs.ordinal }}
         path: ${{ runner.temp }}/bare-official/exchange/slot209/owner/
         retention-days: 3
         compression-level: 0
@@ -312,7 +259,7 @@ jobs:
       continue-on-error: true
       run: |-
         p="$RUNNER_TEMP/bare-official/exchange/slot209/owner"
-        python3 preflight209/admit.py terminal "$p"/{Bare-Personal-2.0.9-arm64-v8a.tar.age,seal.json}
+        python3 preflight209/admit.py terminal "$p"/{Bare-Personal-2.0.10-arm64-v8a.tar.age,seal.json}
     - name: Retry same encrypted upload once after a complete negative receipt
       id: sealed_retry
       if: ${{ !cancelled() && steps.terminal_retry_gate.outcome == 'success' }}
@@ -320,7 +267,7 @@ jobs:
       continue-on-error: true
       timeout-minutes: 7
       with:
-        name: bare-personal-209-owner-${{ github.run_id }}-a1-s${{ inputs.ordinal }}
+        name: bare-personal-210-owner-${{ github.run_id }}-a1-s${{ inputs.ordinal }}
         path: ${{ runner.temp }}/bare-official/exchange/slot209/owner/
         retention-days: 3
         compression-level: 0
@@ -342,8 +289,7 @@ jobs:
       continue-on-error: true
       env:
         GH_TOKEN: ${{ github.token }}
-      if: ${{ !cancelled() && steps.worker.outputs.kind == 'apk' && !steps.terminal_1.outputs.artifact_id && !steps.terminal_2.outputs.artifact_id &&
-        (!inputs.relay_trial || steps.terminal_gate.outputs.recorded_apk_denial == 'true') }}
+      if: ${{ !cancelled() && steps.worker.outputs.kind == 'apk' && !steps.terminal_1.outputs.artifact_id && !steps.terminal_2.outputs.artifact_id }}
       run: python3 preflight209/terminal.py cache-prepare "$RUNNER_TEMP/bare-official/exchange/slot209/owner"
     - name: Save exact original ciphertext and seal for independent fallback
       uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
@@ -389,12 +335,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         R28_RELAY_BYTE_CEILING: ${{ vars.R28_RELAY_BYTE_CEILING }}
-      run: |
-        if [[ "$R209_RELAY_TRIAL" == true && "$R28_SLOT" == 1 && "$R209_NORMAL_CHECKPOINT_ROUTE" != true ]]; then
-          python3 preflight209/relay_trial.py route
-        else
-          python3 preflight28/bridge/outcome_relay.py plan
-        fi
+      run: python3 preflight28/bridge/outcome_relay.py plan
     - name: Transfer the sealed outcome through the bounded cache buffer
       id: packet_send
       if: ${{ !cancelled() && steps.peer_capacity.outputs.decision == 'packets' }}
@@ -462,7 +403,7 @@ jobs:
   draft-publisher:
     needs: lease
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.relay_trial && 50 || 350 }}
+    timeout-minutes: 350
     env:
       R28_COLLECTION_CLAIM: ${{ needs.lease.outputs.claim }}
       R28_STORAGE_CEILING: ${{ needs.lease.outputs.storage_ceiling }}
@@ -600,15 +541,6 @@ jobs:
       env:
         WRITER_HEADROOM: ${{ needs.draft-publisher.outputs.checkpoint_can_resume }}
         HEADROOM: ${{ needs.compile-probe.outputs.headroom }}
-        TRIAL_APK_GATE: ${{ needs.compile-probe.outputs.trial_apk_gate }}
-        TRIAL_FIRST_PUT: ${{ needs.compile-probe.outputs.trial_first_put }}
-        TRIAL_RETRY_PUT: ${{ needs.compile-probe.outputs.trial_retry_put }}
-        TRIAL_CACHE_STATUS: ${{ needs.compile-probe.outputs.terminal_status }}
-        TRIAL_MANIFEST: ${{ needs.compile-probe.outputs.trial_manifest }}
-        TRIAL_MANIFEST_SHA: ${{ needs.compile-probe.outputs.trial_manifest_sha }}
-        TRIAL_SHA: ${{ needs.compile-probe.outputs.trial_sha }}
-        TRIAL_IDENTITY: ${{ needs.compile-probe.outputs.trial_identity }}
-        TRIAL_READ_TOKEN: ${{ inputs.relay_trial && github.token || '' }}
         WORKER: ${{ needs.compile-probe.outputs.kind }}
         TERMINAL: ${{ needs.compile-probe.outputs.terminal }}
         PEER: ${{ needs.draft-publisher.outputs.peer_status }}
@@ -622,12 +554,7 @@ jobs:
         RECEIPT_SHA: ${{ needs.deliver-cached-apk.outputs.receipt_sha }}
         CIPHER_ID: ${{ needs.deliver-cached-apk.outputs.cipher_id }}
       run: |-
-        if [[ "$R209_RELAY_TRIAL" == true && "$R28_SLOT" == 2 ]]; then
-          GITHUB_OUTPUT=/dev/null python3 preflight209/campaign.py certify
-          GH_TOKEN="$TRIAL_READ_TOKEN" python3 preflight209/relay_trial.py certify
-        else
-          python3 preflight209/campaign.py certify
-        fi
+        python3 preflight209/campaign.py certify
         echo "next_slot=$(( R28_SLOT + 1 ))" >> "$GITHUB_OUTPUT"
     if: ${{ !cancelled() && needs.compile-probe.result == 'success' && needs.draft-publisher.result == 'success' && (needs.deliver-cached-apk.result
       == 'success' || needs.deliver-cached-apk.result == 'skipped') }}
@@ -642,7 +569,6 @@ jobs:
       actions: read
     uses: ./.github/workflows/bare-personal209-cache-delivery.yml
     with:
-      relay_trial: ${{ inputs.relay_trial }}
       owner_alias_sha: ${{ inputs.owner_alias_sha }}
       ticket_id: ${{ inputs.ticket_id }}
       ticket_sha: ${{ inputs.ticket_sha }}

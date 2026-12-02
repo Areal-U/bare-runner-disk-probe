@@ -2,10 +2,6 @@ name: Receive original sealed APK cache in the owner's Draft
 'on':
   workflow_call:
     inputs:
-      relay_trial:
-        type: boolean
-        required: false
-        default: false
       owner_alias_sha:
         type: string
         required: true
@@ -59,8 +55,8 @@ jobs:
       contents: write
       actions: read
     env:
-      BARE_GENERATION: 2.0.9
-      R209_RELAY_TRIAL: ${{ inputs.relay_trial }}
+      BARE_GENERATION: 2.0.10
+      R28_HEAD_SHA: ${{ github.sha }}
       R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
       R28_SLOT: ${{ inputs.ordinal }}
       R28_PARENT_SHA: ${{ inputs.parent }}
@@ -88,12 +84,7 @@ jobs:
         TICKET: ${{ inputs.ticket_id }}
         TICKET_SHA: ${{ inputs.ticket_sha }}
         GENESIS: ${{ inputs.genesis }}
-      run: |
-        if [[ "$R209_RELAY_TRIAL" == true ]]; then
-          python3 preflight209/relay_trial.py delivery
-        else
-          python3 preflight209/owner.py delivery --ticket-id "$TICKET" --ticket-sha "$TICKET_SHA" --genesis "$GENESIS"
-        fi
+      run: python3 preflight209/owner.py delivery --ticket-id "$TICKET" --ticket-sha "$TICKET_SHA" --genesis "$GENESIS"
     - name: Check exact source cache and original Artifact absence
       id: source
       env:
