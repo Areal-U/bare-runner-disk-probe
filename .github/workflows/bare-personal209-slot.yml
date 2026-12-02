@@ -135,8 +135,13 @@ jobs:
         python3 preflight28/limits/guard.py job-clock --check-run "$check" > "$RUNNER_TEMP/bare-probe-start"
     - name: Reserve the relay peak before acquiring a large peer artifact
       run: bash preflight28/bridge/host_space.sh
+    - name: Locate the checkpoint action's Node runtime
+      id: upload_node
+      uses: ./.github/actions/checkpoint-node
     - name: Stage the pinned standard uploader before compiling
       timeout-minutes: 4
+      env:
+        CHECKPOINT_NODE: ${{ steps.upload_node.outputs.executable }}
       run: |
         set -euo pipefail
         tool="$RUNNER_TEMP/r28-uploader"
@@ -146,8 +151,7 @@ jobs:
         git -C "$tool" sparse-checkout set --no-cone '/dist/upload/' '/package.json'
         GIT_TERMINAL_PROMPT=0 git -C "$tool" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/actions/upload-artifact.git "$pin"
         git -C "$tool" checkout --quiet --detach FETCH_HEAD
-        [[ $(git -C "$tool" rev-parse HEAD) == "$pin" ]]
-        [[ $(git hash-object "$tool/dist/upload/index.js") == 7b3f92ae681d6eeca5f5e5e4cf892ad0dfb254ea ]]
+        "$CHECKPOINT_NODE" preflight28/bridge/normal_upload/index.cjs --preflight
     - name: Bind peer artifacts to this run and logical slot
       id: peer_names
       run: python3 preflight28/bridge/normal.py names

@@ -101,6 +101,44 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         R210_RECOVERY_RECEIPT: ${{ needs.checkpoint-privacy.outputs.receipt }}
       run: python3 preflight209/campaign.py start
+    - name: Check out the pinned uploader for the resumed S2 transfer test
+      if: ${{ inputs.mode == 'verify-checkpoint' }}
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        repository: actions/upload-artifact
+        ref: cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        path: sdk-upload
+        persist-credentials: false
+    - name: Check out the pinned downloader for the resumed S2 transfer test
+      if: ${{ inputs.mode == 'verify-checkpoint' }}
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        repository: actions/download-artifact
+        ref: 9000827ccba6bdab643e8b6fd33ac0654aef8333
+        path: sdk-download
+        persist-credentials: false
+    - name: Locate the checkpoint action's Node runtime
+      if: ${{ inputs.mode == 'verify-checkpoint' }}
+      id: upload_node
+      uses: ./.github/actions/checkpoint-node
+    - name: Verify sealed S2 transfer and independent recovery with pinned clients
+      if: ${{ inputs.mode == 'verify-checkpoint' }}
+      timeout-minutes: 5
+      env:
+        R209_UPLOAD_SDK: ${{ github.workspace }}/sdk-upload
+        R209_DOWNLOAD_SDK: ${{ github.workspace }}/sdk-download
+        CHECKPOINT_NODE: ${{ steps.upload_node.outputs.executable }}
+        PYTHONPATH: preflight209
+      run: |
+        set -euo pipefail
+        if ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then
+          sudo -n apt-get -qq update
+          sudo -n apt-get -qq --no-install-recommends install -y age
+        fi
+        for tool in age age-keygen zstd; do command -v "$tool" >/dev/null; done
+        test -x "$CHECKPOINT_NODE"
+        "$CHECKPOINT_NODE" --version
+        python3 -m unittest -v test_sdk_transport.WorkflowTransport.test_resumed_s2_candidate_outcome
     - name: Bind the independently registered private destination
       if: ${{ inputs.mode == 'build-apk' }}
       env:
