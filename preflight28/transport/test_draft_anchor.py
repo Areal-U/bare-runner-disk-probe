@@ -99,8 +99,8 @@ class AliasTests(unittest.TestCase):
         with patch.dict(self.assets[0],id=67),self.assertRaises(self.helper.Invalid):self.lookup()
         with patch.dict(self.assets[-1],id=78),self.assertRaises(self.helper.Invalid):self.lookup()
 
-    def test_209_reads_both_physical_claims_on_each_editor_save_and_each_new_read(self):
-        self.stack.enter_context(patch.dict(os.environ, BARE_GENERATION="2.0.9"))
+    def test_210_reads_both_physical_claims_on_each_editor_save_and_each_new_read(self):
+        self.stack.enter_context(patch.dict(os.environ, BARE_GENERATION="2.0.10"))
         self.release["url"] = f"https://api.github.com{self.helper.BASE}/releases/{self.helper.RELEASE_ID}"
         # The initial API Release response need not contain either original claim.
         self.release["assets"] = self.assets[:2]
@@ -119,8 +119,8 @@ class AliasTests(unittest.TestCase):
             with self.subTest(claim=name), patch.dict(self.claim_bytes, {aid: bytes(size)}), self.assertRaises(ValueError):
                 self.lookup()
 
-    def test_209_rejects_wrong_provider_paths_receipts_and_legacy_tag_shortcut(self):
-        self.stack.enter_context(patch.dict(os.environ, BARE_GENERATION="2.0.9"))
+    def test_210_rejects_wrong_provider_paths_receipts_and_legacy_tag_shortcut(self):
+        self.stack.enter_context(patch.dict(os.environ, BARE_GENERATION="2.0.10"))
         self.release["url"] = f"https://api.github.com{self.helper.BASE}/releases/{self.helper.RELEASE_ID}"
         for tag in (OLD, NEW, "refs/tags/untagged-" + "a"*20, "untagged-" + "A"*20,
                     "untagged-" + "f"*19, "untagged-" + "f"*21, "untagged-" + "g"*20):
@@ -135,7 +135,7 @@ class AliasTests(unittest.TestCase):
             with self.subTest(supplied=supplied), patch.dict(os.environ, R209_DRAFT_ALIAS_SHA=supplied), self.assertRaises(ValueError):
                 self.lookup()
         os.environ["R209_DRAFT_ALIAS_SHA"] = checksum
-        for other_generation in ("", "2.0.4", "2.0.10"):
+        for other_generation in ("", "2.0.4", "2.0.9", "2.0.11"):
             with self.subTest(generation=other_generation), patch.dict(os.environ, BARE_GENERATION=other_generation), self.assertRaises(self.helper.Invalid):
                 self.lookup()
         url = self.release["html_url"]

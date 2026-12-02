@@ -19,7 +19,7 @@ def is_observed_rotation(tag_sha):
 
 
 def validate(record, release_id, tag, permalink, api_base, metadata, asset_info, download, *,
-             generation_209=False, observed_alias_sha=None):
+             registered_alias=False, observed_alias_sha=None):
     # The originating R26 helper checks private/unpublished, title, owner, target
     # and historical sample/archive assets before returning this release to any caller.
     def check(ok, message="Rotated owner Draft alias did not match its immutable receipts"):
@@ -28,7 +28,7 @@ def validate(record, release_id, tag, permalink, api_base, metadata, asset_info,
     check(release_id==record["id"]==RELEASE_ID and api_base=="/repos/Areal-U/bare-runner-disk-probe")
     check(isinstance(permalink,str))
     alias_sha = hashlib.sha256(permalink.encode()).hexdigest()
-    if generation_209:
+    if registered_alias:
         check(re.fullmatch(r"untagged-[0-9a-f]{20}", permalink), "Unexpected owner Draft permalink format")
         check(isinstance(observed_alias_sha, str) and re.fullmatch(r"[0-9a-f]{64}", observed_alias_sha) and
               observed_alias_sha == alias_sha, "Owner Draft permalink differs from the registered dispatch digest")
@@ -40,7 +40,7 @@ def validate(record, release_id, tag, permalink, api_base, metadata, asset_info,
     check(record.get("html_url")=="https://github.com/Areal-U/bare-runner-disk-probe/releases/tag/"+permalink,
           "Unexpected owner Draft web URL")
     listed=record["assets"]
-    if generation_209 or not {c[1] for c in CLAIMS} <= {r["id"] for r in listed}:
+    if registered_alias or not {c[1] for c in CLAIMS} <= {r["id"] for r in listed}:
         listed=[]
         for page in range(1,12):
             batch=metadata(f"{api_base}/releases/{release_id}/assets?per_page=100&page={page}")
@@ -52,7 +52,7 @@ def validate(record, release_id, tag, permalink, api_base, metadata, asset_info,
             raise ValueError("Incomplete immutable owner-Draft inventory")
     by_id={r["id"]:r["name"] for r in listed}
     check(len(by_id)==len(listed) and all(by_id.get(r["id"])==r["name"] for r in record["assets"]))
-    if generation_209:
+    if registered_alias:
         check(len(set(by_id.values())) == len(listed), "Ambiguous owner Draft asset names")
         complete = {row["id"]: row for row in listed}
         check(all(all(row.get(key) == complete[row["id"]].get(key) for key in ("name", "state", "size", "digest"))
@@ -60,12 +60,12 @@ def validate(record, release_id, tag, permalink, api_base, metadata, asset_info,
     release={**record,"assets":listed}
     for name,aid,size,sha in CLAIMS:
         asset_info(release,name,size,sha,aid)
-        if not generation_209 and (alias_sha, aid) in _read_claims:
+        if not registered_alias and (alias_sha, aid) in _read_claims:
             continue
         sink=io.BytesIO()
         download(aid,size,sha,sink)
         raw=sink.getvalue()
         check(len(raw)==size and hashlib.sha256(raw).hexdigest()==sha)
-        if not generation_209:
+        if not registered_alias:
             _read_claims.add((alias_sha, aid))
-    return release if generation_209 else record
+    return release if registered_alias else record
