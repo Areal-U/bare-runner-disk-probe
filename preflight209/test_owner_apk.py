@@ -17,10 +17,11 @@ import owner_apk as qc
 import owner
 import receive_owner_zip as pickup
 import receive_owner_draft as draft
+import recovery210 as prior
 
 
 def context(**updates):
-    data = dict(run=71231, slot=2, claim=7481, parent='a'*64, head='d'*40)
+    data = dict(run=71231, slot=2, claim=7481, parent=prior.SHA, head='d'*40)
     return argparse.Namespace(**dict(data, **updates))
 
 
@@ -55,7 +56,96 @@ def api_source(d, sealed, owner_args, extra=False):
                    artifact=save('a.json',row),id=row['id'],zip=arch,out=d/'retrieved',**owner_args)
 
 
+def draft_source(d, sealed, owner_args):
+    d.mkdir()
+    ctx = qc.origin(context())
+    part = d/'123.bin'
+    os.link(sealed/qc.CIPHER, part)
+    os.link(sealed/'seal.json', d/'124.bin')
+    seal = qc.document(d/'124.bin')
+    def save(p, value):
+        (d/p).write_bytes(qc.encode(value))
+    testtime='2026-11-27T07:45:50.1234567Z'
+    key=f"bare-personal-210-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{seal['sha']}"
+    def job(name, ident,step):
+        return dict(id=ident,name='slot02 / '+name,run_id=ctx['run'],run_attempt=1,status='completed',conclusion='success',
+                    head_sha=ctx['producer_sha'],head_branch=owner.BRANCH,steps=[dict(name=step,conclusion='success',
+                    started_at='2026-11-27T07:45:49Z',completed_at='2026-11-27T07:46:06Z')])
+    prefix=f"r210-{ctx['run']}-a1-s{ctx['ordinal']:02}-"
+    def partref(idx,suffix):
+        f=d/(str(idx)+'.bin'); return dict(id=idx,name=prefix+suffix,bytes=f.stat().st_size,sha256=qc.sha(f))
+    a=partref(123,'apk.age'); b=partref(124,'apk-seal.json')
+    cache=dict(id=4433,key=key,ref='refs/heads/'+owner.BRANCH)
+    raw=dict(schema=draft.SCHEMA,origin=ctx,repository_id=owner.REPO_ID,release_id=owner.RELEASE_ID,
+             recipient=owner.RECIPIENT,destination_commitment=owner.DESTINATION_HASH,source_cache=cache,cipher=a,seal=b)
+    save('125.bin',raw); c=partref(125,'apk-owner-receipt.json')
+    out=dict(run=ctx['run'],ordinal=ctx['ordinal'],claim=ctx['claim'],receipt_id=c['id'],
+             receipt_sha=c['sha256'],cipher_id=123,seal_id=124)
+    save('run.json',dict(id=ctx['run'],run_attempt=1,head_sha=ctx['producer_sha'],head_branch=owner.BRANCH,
+         path=owner.WORKFLOW,event='workflow_dispatch',actor=owner.OWNER,
+         repository=dict(id=owner.REPO_ID),head_repository=dict(id=owner.REPO_ID)))
+    save('worker.json',job('Compile APK slot 2',455,draft.WORKER_STEP))
+    recover=job('Recover original encrypted cache slot 2',345,draft.RECOVERY_STEP);save('recovery.json',recover)
+    (d/'worker.log').write_text(testtime+' R209_ENCRYPTED_CACHE 4433 '+key+' '+b['sha256']+'\n')
+    log=testtime+' R209_PRIVATE_TERMINAL '+json.dumps(out)+'\n';(d/'recovery.log').write_text(log)
+    rows=[dict(id=r['id'],name=r['name'],size=r['bytes'],digest='sha256:'+r['sha256'],state='uploaded') for r in (a,b,c)]
+    rel=dict(id=owner.RELEASE_ID,draft=True,url=f'https://api.github.com/repos/{owner.REPO}/releases/{owner.RELEASE_ID}',assets=rows)
+    rel.update(tag_name="untagged-"+"a"*20,html_url=f"https://github.com/{owner.REPO}/releases/tag/untagged-"+"a"*20)
+    save('release.json', rel)
+    save('assets.json', rows)
+    args = context(inputs=d, out=d/'pickup', **owner_args)
+    return args, rel, rows, a, log, recover
+
+
 class Admission(unittest.TestCase):
+    def test_owner_entries_reject_changed_successor_ticket_or_original_claim(self):
+        from test_owner import Service
+        service = Service()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        args = context(ticket=root/'ticket.json', ledger=root/'ledger.json')
+        ctx = qc.origin(args)
+        ticket = dict(service.ticket, head=args.head, resume=prior.SELECTOR, genesis=prior.GENESIS)
+        # Indentation is intentional: verify the independently acquired original bytes, not a reserialization.
+        raw = json.dumps(ticket, indent=2).encode()
+        args.ticket.write_bytes(raw)
+        registered = dict(name=owner.ticket_name(args.head, prior.SELECTOR), sha256=qc.sha(args.ticket),
+                          size_bytes=len(raw), full_owner_readback=True)
+        ledger = {k: ticket[k] for k in ('version_name','version_code','abi','package','recipient',
+                                          'final_certificate_sha256','registration_nonce','genesis','owner_receiver_work','resume')}
+        ledger.update(schema='bare-personal-210-owner-ledger-v1', upstream_commit=qc.BARE, account_id='personal',
+                      production_head=args.head, run=args.run, attempt=1, claim=args.claim, ticket=registered,
+                      prior_claim_asset_id=prior.CLAIM, prior_claim_sha=prior.CLAIM_SHA,
+                      activation={'mode': owner.PICKUP_MODE}, terminal={k:ctx[k] for k in ('attempt','ordinal','accepted_parent')},
+                      owner_apk=dict(name='Bare-Personal-2.0.10-arm64-v8a.apk', library_file_id=service.dest['apk'], version=0),
+                      owner_ciphertext=dict(name=qc.CIPHER, library_file_id=service.dest['cipher'], version=0))
+        self.enterContext(patch.object(owner, 'DESTINATION_HASH', owner.sha(owner.encode(service.dest))))
+        self.enterContext(patch.object(owner, 'OWNER_WORK_SHA', owner.sha(ticket['owner_receiver_work'].encode())))
+        self.assertEqual(qc.route(args.ticket, ledger, ctx)['owner_destination_id'], service.dest['apk'])
+        entries = (pickup.take, draft.take, qc.check_private_cipher, qc.open_private, qc.check_pair, qc.check_published)
+        for change, content in [(dict(prior_claim_asset_id=prior.CLAIM+1), raw), (dict(prior_claim_sha='0'*64), raw),
+                                (dict(resume=dict(prior.SELECTOR, manifest_id=9)), raw), ({}, raw+b'\n')]:
+            args.ledger.write_bytes(qc.encode(ledger | change))
+            args.ticket.write_bytes(content)
+            for entry in entries:
+                with self.subTest(entry=entry.__module__+'.'+entry.__name__, change=change), self.assertRaises(ValueError):
+                    entry(args)
+        args.ticket.write_bytes(raw)
+        for change in [dict(claim=prior.CLAIM), dict(producer_sha=prior.HEAD), dict(run=prior.RUN),
+                       dict(ordinal=1), dict(accepted_parent='7'*64)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                qc.route(args.ticket, ledger, ctx | change)
+        cold = qc.origin(context(run=prior.RUN, head=prior.HEAD, claim=prior.CLAIM, slot=1, parent=prior.GENESIS))
+        args.ticket.write_bytes(qc.encode(dict(ticket, resume=None, head=prior.HEAD)))
+        cold_source = dict(registered, name=owner.ticket_name(prior.HEAD,None),
+                           size_bytes=args.ticket.stat().st_size, sha256=qc.sha(args.ticket))
+        cold_ledger = dict(ledger, production_head=prior.HEAD, resume=None, run=prior.RUN, claim=prior.CLAIM,
+                           ticket=cold_source, terminal={k:cold[k] for k in ('attempt','ordinal','accepted_parent')})
+        del cold_ledger['prior_claim_asset_id'], cold_ledger['prior_claim_sha']
+        with patch.object(prior,'TICKET_SHA',cold_source['sha256']):
+            self.assertEqual(qc.route(args.ticket,cold_ledger,cold)['owner_destination_id'], service.dest['apk'])
+            with self.assertRaises(ValueError):
+                qc.route(args.ticket, cold_ledger, dict(cold, claim=cold['claim']+1))
+
     def test_seal_lineage_and_shape(self):
         expected = qc.origin(context())
         good = dict(schema=qc.SCHEMA, **expected, recipient=qc.RECIPIENT, bytes=120, sha='b'*64)
@@ -138,39 +228,20 @@ class Admission(unittest.TestCase):
 
     def test_private_draft_readback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            d=Path(tmp); ctx=qc.origin(context()); part=d/'123.bin';part.write_bytes(b'age-encryption.org/v1\n'+bytes(70))
-            seal=dict(schema=qc.SCHEMA,**ctx,recipient=qc.RECIPIENT,sha=qc.sha(part),bytes=part.stat().st_size)
-            def save(p,x):
-                (d/p).write_bytes(qc.encode(x))
-            save('124.bin',seal)
-            testtime='2026-11-27T07:45:50.1234567Z'
-            key=f"bare-personal-210-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{seal['sha']}"
-            def job(name, ident,step):
-                return dict(id=ident,name='slot02 / '+name,run_id=ctx['run'],run_attempt=1,status='completed',conclusion='success',
-                            head_sha=ctx['producer_sha'],head_branch=owner.BRANCH,steps=[dict(name=step,conclusion='success',
-                            started_at='2026-11-27T07:45:49Z',completed_at='2026-11-27T07:46:06Z')])
-            prefix=f"r210-{ctx['run']}-a1-s{ctx['ordinal']:02}-"
-            def partref(idx,suffix):
-                f=d/(str(idx)+'.bin'); return dict(id=idx,name=prefix+suffix,bytes=f.stat().st_size,sha256=qc.sha(f))
-            a=partref(123,'apk.age'); b=partref(124,'apk-seal.json')
-            cache=dict(id=4433,key=key,ref='refs/heads/'+owner.BRANCH)
-            raw=dict(schema=draft.SCHEMA,origin=ctx,repository_id=owner.REPO_ID,release_id=owner.RELEASE_ID,
-                     recipient=owner.RECIPIENT,destination_commitment=owner.DESTINATION_HASH,source_cache=cache,cipher=a,seal=b)
-            save('125.bin',raw); c=partref(125,'apk-owner-receipt.json')
-            out=dict(run=ctx['run'],ordinal=ctx['ordinal'],claim=ctx['claim'],receipt_id=c['id'],
-                     receipt_sha=c['sha256'],cipher_id=123,seal_id=124)
-            save('run.json',dict(id=ctx['run'],run_attempt=1,head_sha=ctx['producer_sha'],head_branch=owner.BRANCH,
-                 path=owner.WORKFLOW,event='workflow_dispatch',actor=owner.OWNER,
-                 repository=dict(id=owner.REPO_ID),head_repository=dict(id=owner.REPO_ID)))
-            save('worker.json',job('Compile APK slot 2',455,draft.WORKER_STEP))
-            recover=job('Recover original encrypted cache slot 2',345,draft.RECOVERY_STEP);save('recovery.json',recover)
-            (d/'worker.log').write_text(testtime+' R209_ENCRYPTED_CACHE 4433 '+key+' '+b['sha256']+'\n')
-            log=testtime+' R209_PRIVATE_TERMINAL '+json.dumps(out)+'\n';(d/'recovery.log').write_text(log)
-            rows=[dict(id=r['id'],name=r['name'],size=r['bytes'],digest='sha256:'+r['sha256'],state='uploaded') for r in (a,b,c)]
-            rel=dict(id=owner.RELEASE_ID,draft=True,url=f'https://api.github.com/repos/{owner.REPO}/releases/{owner.RELEASE_ID}',assets=rows)
-            rel.update(tag_name="untagged-"+"a"*20,html_url=f"https://github.com/{owner.REPO}/releases/tag/untagged-"+"a"*20)
-            save('release.json',rel); save('assets.json',rows); save('private.json',{})
-            args=context(inputs=d,ledger=d/'private.json',ticket=d/'private.json',out=d/'pickup')
+            base = Path(tmp)
+            sealed = base/'sealed'
+            sealed.mkdir()
+            cipher = sealed/qc.CIPHER
+            cipher.write_bytes(b'age-encryption.org/v1\n'+bytes(70))
+            seal = dict(schema=qc.SCHEMA, **qc.origin(context()), recipient=qc.RECIPIENT,
+                        sha=qc.sha(cipher), bytes=cipher.stat().st_size)
+            (sealed/'seal.json').write_bytes(qc.encode(seal))
+            d = base/'private-source'
+            args, rel, rows, a, log, recover = draft_source(d, sealed, dict(ticket=base/'ticket', ledger=base/'ledger'))
+            args.ledger.write_text('{}')
+            part = d/'123.bin'
+            def save(p, value):
+                (d/p).write_bytes(qc.encode(value))
             with patch.object(qc,'route',return_value=dict(owner_destination_id='test')):
                 result=draft.take(args)
                 self.assertEqual(result['schema'],qc.DRAFT_SOURCE_SCHEMA)
@@ -188,7 +259,7 @@ class Admission(unittest.TestCase):
                     save('release.json',dict(release,url=release['url']+'/foreign') if why=='moved-release' else release)
                     save('recovery.json',dict(recover,conclusion='failure') if why=='failed-job' else recover)
                     (d/'recovery.log').write_text(log.replace('R209_PRIVATE_TERMINAL','ignored') if why=='wrong-step-record' else log)
-                    args.claim=2 if why=='wrong-claim' else ctx['claim']
+                    args.claim=2 if why=='wrong-claim' else seal['claim']
                     save('assets.json',rows+[dict(rows[0],name=a['name']+'-retry1',id=200)] if why=='two-cipher-ids' else
                          rows[:-1] if why=='incomplete-source' else rows)
                     if why=='cipher-bytes':part.write_bytes(bytes(2))
@@ -353,7 +424,7 @@ class AndroidReplay(unittest.TestCase):
                 common = dict(version_name=qc.VERSION,version_code=int(qc.CODE),abi='arm64-v8a',package=qc.PACKAGE,
                               recipient=recipient,final_certificate_sha256=cert,registration_nonce='3'*32,
                               genesis=qc.sha(Path(qc.__file__).with_name('upstream-lock.json')),owner_receiver_work='test-work')
-                ticket=dict(common,head=args.head,campaign=owner.CAMPAIGN,repository_id=owner.REPO_ID,
+                ticket=dict(common,head=args.head,resume=prior.SELECTOR,campaign=owner.CAMPAIGN,repository_id=owner.REPO_ID,
                             release_id=owner.RELEASE_ID,branch=owner.BRANCH,workflow=owner.WORKFLOW,pickup_mode=owner.PICKUP_MODE,
                             destinations=destinations,bare_revision=qc.BARE)
                 def reserved(name, obj):
@@ -364,7 +435,11 @@ class AndroidReplay(unittest.TestCase):
                             terminal={k:qc.origin(args)[k] for k in ('attempt','ordinal','accepted_parent')},
                             owner_apk=reserved('Bare-Personal-2.0.10-arm64-v8a.apk','apk'),
                             owner_ciphertext=reserved(qc.CIPHER,'cipher'))
-                owner_args = dict(ticket=store('ticket.json',ticket),ledger=store('ledger.json',ledger))
+                ticket_path = store('ticket.json',ticket)
+                ledger.update(resume=prior.SELECTOR, prior_claim_asset_id=prior.CLAIM, prior_claim_sha=prior.CLAIM_SHA,
+                              ticket=dict(name=owner.ticket_name(args.head, prior.SELECTOR), sha256=qc.sha(ticket_path),
+                                          size_bytes=ticket_path.stat().st_size, full_owner_readback=True))
+                owner_args = dict(ticket=ticket_path,ledger=store('ledger.json',ledger))
                 def listed(reserv, size):
                     return dict(kind='file',surface='library',path='/test/'+reserv['name'],library_file_id=reserv['library_file_id'],
                                 file_id='provider-opaque-version-1',version_id='1',size_bytes=size)
@@ -411,17 +486,40 @@ class AndroidReplay(unittest.TestCase):
                     published=qc.check_published(pubargs)
                     self.assertEqual(published['signed_sha256'],pair['signed_sha256'])
                     self.assertEqual(published['update_from']['signed_sha256'],qc.sha(prior_signed))
+                    # A cache-to-Draft deposit must pass the same owner checks with the original sealed pair.
+                    source, *_ = draft_source(d/'draft', sealed, owner_args)
+                    private = draft.take(source)
+                    self.assertEqual(private['ciphertext_sha256'], picked['ciphertext_sha256'])
+                    cipher_row = listed(ledger['owner_ciphertext'], record['bytes'])
+                    draft_args = context(listing=capture(cipher_row), publication=store('pub-c.json', publication),
+                                         cipher=source.out/qc.CIPHER, seal=source.out/'seal.json',
+                                         source=source.out/'source.json', sdk=sdk, identity=identity,
+                                         out=d/'from-draft', **owner_args)
+                    draft_open = qc.open_private(draft_args)
+                    self.assertEqual(draft_open['sha256'], receipt['sha256'])
+                    draft_pair_args = context(original=draft_args.out/'ChromePublic.apk', signed=signed,
+                                              receipt=draft_args.out/'clear-receipt.json', sdk=sdk, **owner_args)
+                    draft_pair = qc.check_pair(draft_pair_args)
+                    self.assertEqual(draft_pair['signed_sha256'], pair['signed_sha256'])
+                    capture(row)
+                    saved_pair = pubargs.pair
+                    pubargs.pair = store('draft-pair.json', draft_pair)
+                    draft_result = qc.check_published(pubargs)
+                    self.assertEqual(draft_result['signed_sha256'], published['signed_sha256'])
+                    self.assertEqual(draft_result['update_from'], published['update_from'])
+                    pubargs.pair = saved_pair
                     with self.assertRaisesRegex(ValueError,'Different previously delivered'):
                         qc.check_published(argparse.Namespace(**dict(vars(pubargs),prior_apk=signed)))
                     for k,v in [('version',0),('signed_sha256','c'*64),('file_id','foreign')]:
                         pubargs.publication=store('bad-pub.json',dict(pub,**{k:v}))
                         with self.subTest(k=k), self.assertRaises(ValueError):
                             qc.check_published(pubargs)
-                    with self.assertRaisesRegex(ValueError,'Wrong independent ticket'):
-                        qc.route(dict(ticket,destinations=dict(destinations,apk='different')),ledger,qc.origin(context()))
+                    different = store('different.json',dict(ticket,destinations=dict(destinations,apk='different')))
+                    with self.assertRaisesRegex(ValueError,'Different owner ticket bytes'):
+                        qc.route(different,ledger,qc.origin(context()))
                     for key,value in [('claim',None),('attempt',2),('genesis','c'*64),('registration_nonce','b'*32)]:
                         with self.subTest(key=key), self.assertRaises(ValueError):
-                            qc.route(ticket,dict(ledger,**{key:value}),qc.origin(context()))
+                            qc.route(ticket_path,dict(ledger,**{key:value}),qc.origin(context()))
                 with (sealed/qc.CIPHER).open('r+b') as bad:
                     bad.seek(-1,2); value=bad.read(1); bad.seek(-1,2); bad.write(bytes([value[0]^1]))
                 with self.assertRaisesRegex(ValueError,'Ciphertext bytes differ'):

@@ -171,3 +171,87 @@ class OwnerPackets(unittest.TestCase):
                     patch.dict(row,size=len(payload),digest='sha256:'+rescue.owner.sha(payload)), self.assertRaises(ValueError):
                 self.run_rescue()
             self.assertFalse(self.args.out.exists())
+
+
+class SuccessorRegistration(unittest.TestCase):
+    """Exercise the registration gate with all six physical-style files in an isolated owner directory."""
+
+    def setUp(self):
+        import tempfile
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        owner, pin = rescue.owner, rescue.pin
+        previous, current = Service(), Service()
+        self.enterContext(patch.object(owner, 'DESTINATION_HASH', owner.sha(owner.encode(previous.dest))))
+        self.enterContext(patch.object(owner, 'OWNER_WORK_SHA', owner.sha(previous.ticket['owner_receiver_work'].encode())))
+        previous.ticket_id, previous.ack_id = pin.TICKET, pin.ACK
+        current.ticket_id, current.ack_id = 70, 71
+        self.head = 'a'*40
+        for s, nonce, head, resume in ((previous,'1'*32,pin.HEAD,None),(current,'2'*32,self.head,pin.SELECTOR)):
+            s.nonce = nonce
+            for doc in (s.ticket, s.ack):
+                doc.update(head=head, genesis=pin.GENESIS, resume=resume, registration_nonce=nonce)
+            s.deposit()
+        prior_ticket_sha=owner.sha(previous.bytes[pin.TICKET])
+        prior_ack_sha=owner.sha(previous.bytes[pin.ACK])
+        self.prior = owner.holder_fields(pin.HEAD,pin.GENESIS,pin.RUN,pin.TICKET,prior_ticket_sha,
+                                        pin.ACK,prior_ack_sha,previous.nonce)
+        prior_bytes=owner.encode(self.prior)
+        previous.put(pin.CLAIM,owner.CLAIM,prior_bytes,'2026-11-27T23:00:00Z')
+        self.enterContext(patch.multiple(pin, TICKET_SHA=prior_ticket_sha, ACK_SHA=prior_ack_sha,
+                     CLAIM_SHA=owner.sha(prior_bytes), CLAIM_BYTES=len(prior_bytes),
+                     PARENT_CLAIM_FIELDS=dict(prior_claim_asset_id=pin.CLAIM, prior_claim_sha=owner.sha(prior_bytes))))
+        self.claim = owner.holder_fields(self.head,pin.GENESIS,75,current.ticket_id,owner.sha(current.bytes[current.ticket_id]),
+                                        current.ack_id,owner.sha(current.bytes[current.ack_id]),current.nonce)
+        self.claim.update(resume=pin.SELECTOR,prior_claim_asset_id=pin.CLAIM,prior_claim_sha=pin.CLAIM_SHA)
+        claim_bytes=owner.encode(self.claim)
+        current.put(72,owner.claim_name(pin.SELECTOR),claim_bytes,'2026-11-28T01:00:00Z')
+        self.rows=previous.assets+current.assets
+        for row in self.rows:
+            aid=row['id']
+            row.update(url=f'https://api.github.com/repos/{owner.REPO}/releases/assets/{aid}',updated_at=row['created_at'])
+            if aid in (72,pin.CLAIM):
+                row['uploader']=dict(login=rescue.BOT[0],id=rescue.BOT[1])
+            data=previous.bytes[aid] if aid in previous.bytes else current.bytes[aid]
+            (self.root/f'{aid}.bin').write_bytes(data)
+        self.run=dict(created_at='2026-11-28T00:01:00Z',updated_at='2026-11-28T03:00:00Z')
+        self.args=SimpleNamespace(inputs=self.root,run=75,slot=2,head=self.head,claim=72,claim_sha=owner.sha(claim_bytes),
+                                  parent=pin.SHA,parent_identity=pin.IDENTITY)
+
+    def validate(self):
+        rescue.original(self.args,rescue.qc.origin(self.args),self.rows,self.run)
+
+    def test_successor_documents_bind_both_registrations_and_s2_parent(self):
+        self.validate()
+        pin=rescue.pin
+        for key in ('parent','parent_identity'):
+            with self.subTest(key=key), patch.object(self.args,key,'0'*64), self.assertRaisesRegex(ValueError,'slot two'):
+                self.validate()
+        with patch.object(self.args,'slot',3), patch.object(self.args,'parent','e'*64), patch.object(self.args,'parent_identity','f'*64):
+            self.validate()
+        with patch.object(self.args,'slot',1), self.assertRaises(ValueError):
+            self.validate()
+        for foreign in (dict(prior_claim_asset_id=pin.CLAIM+1),dict(prior_claim_sha='0'*64),
+                        dict(resume=dict(pin.SELECTOR,ordinal=True))):
+            self.mutate(72,self.claim|foreign)
+
+    def mutate(self, aid, doc):
+        row=next(r for r in self.rows if r['id']==aid)
+        path=self.root/f'{aid}.bin'
+        saved=path.read_bytes()
+        raw=rescue.owner.encode(doc)
+        digest=rescue.owner.sha(raw)
+        try:
+            path.write_bytes(raw)
+            supplied=digest if aid==self.args.claim else self.args.claim_sha
+            with patch.dict(row,size=len(raw),digest='sha256:'+digest), patch.object(self.args,'claim_sha',supplied), self.assertRaises(ValueError):
+                self.validate()
+        finally:
+            path.write_bytes(saved)
+
+    def test_replaced_or_missing_original_claim_ticket_or_ack_fails_closed(self):
+        for aid in (rescue.pin.CLAIM,rescue.pin.TICKET,rescue.pin.ACK,70,71):
+            with self.subTest(id=aid):
+                doc=json.loads((self.root/f'{aid}.bin').read_bytes())
+                self.mutate(aid,doc|{'registration_nonce':'3'*32})
+                with patch.object(self,'rows',[r for r in self.rows if r['id']!=aid]), self.assertRaises(ValueError):
+                    self.validate()

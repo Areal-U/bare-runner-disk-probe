@@ -22,9 +22,13 @@ class Campaign(unittest.TestCase):
                        BARE_GENERATION='2.0.10')
             event = dict(repository=dict(id=1450926240, full_name=campaign.bridge.REPO),
                          sender=dict(id=292261483, login='Areal-U'), inputs=dict(mode=mode))
+            if mode == 'verify-checkpoint':
+                with self.assertRaises(ValueError):
+                    campaign.dispatch(env, event)
+                event['inputs'].update(resume=json.dumps(campaign.recovery.SELECTOR), owner_alias_sha='a'*64)
             self.assertEqual(campaign.dispatch(env, event), mode)
             for changes in ({'BARE_GENERATION':'2.0.9'}, {'GITHUB_ACTOR':'other'}, {'R28_PARENT_RUN':'46480377137'},
-                            {'R209_MODE':'verify-checkpoint'}, {'GITHUB_RUN_ATTEMPT':'2'}, {'R28_HEAD_SHA':'c'*40}):
+                            {'R209_MODE':'different mode'}, {'GITHUB_RUN_ATTEMPT':'2'}, {'R28_HEAD_SHA':'c'*40}):
                 with self.subTest(mode=mode, changes=changes), self.assertRaises(ValueError):
                     campaign.dispatch(env | changes, event)
             for selector in (

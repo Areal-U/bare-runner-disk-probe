@@ -15,6 +15,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / 'preflight28/bridge')]
 import apt_index_seed as indexes
 import apt_package_seed as packages
 import bridge as b
+import resume_parent210
 from campaign import REFS, dispatch
 
 # Dedicated, unpublished releases owned by the repository owner; unrelated to personal delivery.
@@ -45,16 +46,17 @@ def scope(mode, env=os.environ):
         return dict(run=int(env['GITHUB_RUN_ID']), attempt=1, head=head, mode=mode, ref=ref, genesis=genesis)
     slot = int(env['R28_SLOT'])
     manifest = env['R28_PARENT_MANIFEST']
-    b.require(env['R209_GENESIS'] == genesis and not env['R28_PARENT_RUN'], 'Foreign Ubuntu input parent run')
+    b.require(env['R209_GENESIS'] == genesis, 'Foreign Ubuntu input genesis')
+    resume_parent210.parent_run(env, inputs)
     if slot == 1:
         b.require(not manifest and not env['R28_PARENT_MANIFEST_SHA'] and
                   env['R28_PARENT_SHA'] == env['R28_PARENT_IDENTITY'] == genesis, 'Wrong cold Ubuntu genesis')
     else:
-        # The ordinary bridge verifies the same-run private manifest before issuing either read.
+        # The bridge verifies the selected private manifest before issuing either read.
         b.require(2 <= slot <= 99 and re.fullmatch(r'[1-9][0-9]{0,18}', manifest) and
                   b.sha(env['R28_PARENT_MANIFEST_SHA']) and b.sha(env['R28_PARENT_SHA']) and
                   b.sha(env['R28_PARENT_IDENTITY']) and genesis not in (env['R28_PARENT_SHA'],env['R28_PARENT_IDENTITY']),
-                  'Wrong same-run Ubuntu input parent')
+                  'Wrong Ubuntu input parent')
     return dict(run=int(env['GITHUB_RUN_ID']), attempt=1, head=head, mode=mode, ref=ref, genesis=genesis,
                 ordinal=slot, parent_manifest=int(manifest) if manifest else None, parent_sha=env['R28_PARENT_SHA'])
 

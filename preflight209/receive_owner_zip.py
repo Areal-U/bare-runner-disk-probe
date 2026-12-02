@@ -71,7 +71,7 @@ def source(run, job, listing, direct, ctx, aid, now):
 
 def take(args, clock=lambda: datetime.now(timezone.utc).timestamp()):
     ctx = qc.origin(args)
-    owner_route = qc.route(qc.document(args.ticket), qc.document(args.ledger), ctx, 'cipher')
+    owner_route = qc.route(args.ticket, qc.document(args.ledger), ctx, 'cipher')
     run, job = qc.document(args.run_info), qc.document(args.job)
     row = source(run,job,qc.document(args.inventory),qc.document(args.artifact),ctx,args.id,clock())
     qc.require(stat.S_ISREG(args.zip.lstat().st_mode) and args.zip.stat().st_size == row['size_in_bytes'] and

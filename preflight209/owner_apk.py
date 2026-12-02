@@ -385,9 +385,28 @@ def generation(value):
     return int(value)
 
 
-def route(ticket, ledger, ctx, kind='apk'):
+def route(ticket_file, ledger, ctx, kind='apk'):
     # owner.py checks these same independently registered IDs before the first compilation.
     import owner
+    import recovery210 as prior
+    raw = ticket_file.read_bytes()
+    ticket = json.loads(raw)
+    resume = ticket['resume']
+    require('resume' in ledger and encode(ledger['resume']) == encode(resume),
+            'Owner ticket and ledger disagree on the accepted checkpoint')
+    source = ledger['ticket']
+    require(source['name'] == owner.ticket_name(ctx['producer_sha'], resume) and
+            source['sha256'] == hashlib.sha256(raw).hexdigest() and source['size_bytes'] == len(raw) and
+            source['full_owner_readback'] is True, 'Different owner ticket bytes or registration')
+    if resume is None:
+        require((ctx['run'], ctx['producer_sha'], ctx['claim'], source['sha256']) ==
+                (prior.RUN, prior.HEAD, prior.CLAIM, prior.TICKET_SHA), 'Different cold origin or owner ticket')
+    else:
+        require(encode(resume) == encode(prior.SELECTOR) and ctx['run'] != prior.RUN and
+                ctx['producer_sha'] != prior.HEAD and ctx['claim'] != prior.CLAIM and ctx['ordinal'] >= 2 and
+                (ctx['ordinal'] != 2 or ctx['accepted_parent'] == prior.SHA) and
+                ledger.get('prior_claim_asset_id') == prior.CLAIM and ledger.get('prior_claim_sha') == prior.CLAIM_SHA,
+                'Owner route differs from the retained S1 or the new physical claim')
     dest = ticket['destinations']
     expected_terminal = {k: ctx[k] for k in ('attempt','ordinal','accepted_parent')}
     require(ledger.get('production_head') == ctx['producer_sha'] and
@@ -428,10 +447,10 @@ def route(ticket, ledger, ctx, kind='apk'):
 
 def check_pair(args):
     ctx = origin(args)
-    owner = route(document(args.ticket), document(args.ledger), ctx)
+    owner = route(args.ticket, document(args.ledger), ctx)
     meta = document(args.receipt)
     received = meta.pop('private_cipher')
-    cipher_owner = route(document(args.ticket), document(args.ledger), ctx, 'cipher')
+    cipher_owner = route(args.ticket, document(args.ledger), ctx, 'cipher')
     check_cipher_receipt(received, ctx, cipher_owner)
     require(encode(meta) == encode(metadata(ctx, {'size': args.original.stat().st_size, 'sha256': sha(args.original)})),
             'Clear intake receipt differs from original build and selected owner slot')
@@ -457,9 +476,9 @@ def checked_listing(listing, owner):
 
 def check_published(args):
     ctx = origin(args)
-    owner = route(document(args.ticket), document(args.ledger), ctx)
+    owner = route(args.ticket, document(args.ledger), ctx)
     pair = document(args.pair)
-    check_cipher_receipt(pair['private_cipher'], ctx, route(document(args.ticket), document(args.ledger), ctx, 'cipher'))
+    check_cipher_receipt(pair['private_cipher'], ctx, route(args.ticket, document(args.ledger), ctx, 'cipher'))
     listing, publication = document(args.listing), document(args.publication)
     item = checked_listing(listing, owner)
     require(generation(item['version_id']) == generation(publication['version']) > owner['reserved_version'],
@@ -512,7 +531,7 @@ def check_source(pickup, ctx, owner_route, seal):
 
 def check_private_cipher(args):
     ctx = origin(args)
-    owner = route(document(args.ticket), document(args.ledger), ctx, 'cipher')
+    owner = route(args.ticket, document(args.ledger), ctx, 'cipher')
     record = document(args.seal)
     check_seal(record, ctx)
     pickup = document(args.source)

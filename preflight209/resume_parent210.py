@@ -1,0 +1,48 @@
+"""Bind the one retained S1 read to slot 2 of its admitted successor."""
+import hashlib
+import re
+
+import recovery210 as original
+from checkpoint209 import encode, require
+
+
+def original_parent(env):
+    claim = env.get('R28_COLLECTION_CLAIM', '')
+    require(env.get('R28_PARENT_RUN') == str(original.RUN) and env.get('R28_SLOT') == '2' and
+            env.get('GITHUB_RUN_ATTEMPT') == '1' and env['GITHUB_RUN_ID'] != str(original.RUN) and
+            env['GITHUB_SHA'] == env['R28_HEAD_SHA'] and env['GITHUB_SHA'] != original.HEAD and
+            env.get('R209_GENESIS') == original.GENESIS and
+            env.get('R28_PARENT_MANIFEST') == str(original.MANIFEST) and
+            env.get('R28_PARENT_MANIFEST_SHA') == original.MANIFEST_SHA and
+            env.get('R28_PARENT_SHA') == original.SHA and env.get('R28_PARENT_IDENTITY') == original.IDENTITY and
+            re.fullmatch('[1-9][0-9]{0,18}', claim) and int(claim) != original.CLAIM,
+            'Wrong S1 predecessor, receiving slot or successor claim')
+    return original.RUN
+
+
+def parent_run(env, inputs):
+    current = int(env['GITHUB_RUN_ID'])
+    if original.selector(inputs.get('resume')):
+        require(int(env['R28_SLOT']) >= 2, 'The S1 continuation starts at slot 2')
+        if env['R28_SLOT'] == '2':
+            return original_parent(env)
+    require(not env.get('R28_PARENT_RUN'), 'Foreign predecessor for the current slot')
+    return current
+
+
+def check_manifest(record):
+    raw = encode(record)
+    require(len(raw) == original.MANIFEST_BYTES and hashlib.sha256(raw).hexdigest() == original.MANIFEST_SHA,
+            'Descriptor differs from the immutable S1 manifest')
+
+
+def check_restore(env, record):
+    if env.get('R28_PARENT_RUN'):
+        original_parent(env)
+        check_manifest(record)
+        return True
+    require(record['run'] == int(env['GITHUB_RUN_ID']) and record['attempt'] == 1 and
+            record['ordinal'] == int(env['R28_SLOT']) - 1 and record['producer_sha'] == env['R28_HEAD_SHA'] and
+            record['sha256'] == env['R28_PARENT_SHA'] and record['identity'] == env['R28_PARENT_IDENTITY'],
+            'Restored predecessor differs from this run and slot')
+    return False

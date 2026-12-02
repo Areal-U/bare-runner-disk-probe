@@ -7,11 +7,13 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preflight28/bridge'))
 import bridge
+import recovery210 as recovery
 from checkpoint209 import digest, require, valid_hex
 
 REFS = {
     'build-apk': 'refs/heads/bare-coexist-v2.0.10',
     'verify-inputs': 'refs/heads/bare-personal-2.0.10-preflight.1',
+    'verify-checkpoint': recovery.REVIEW_REF,
 }
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
 
@@ -31,11 +33,25 @@ def dispatch(env, event):
             re.fullmatch(r'[0-9a-f]{40}', env['GITHUB_SHA']) and
             env.get('R28_HEAD_SHA', env['GITHUB_SHA']) == env['GITHUB_SHA'],
             'Unexpected dispatch, source generation, head or workflow')
-    require(not inputs.get('resume') and not env.get('R209_RESUME') and not env.get('R28_PARENT_RUN'),
-            'This campaign starts cold and only advances from its own certified slot')
+    resume = recovery.selector(inputs.get('resume'))
+    if env.get('R209_RESUME'):
+        require(recovery.selector(env['R209_RESUME']) == resume, 'Different event and job continuation')
+    if resume:
+        require(mode in ('build-apk', 'verify-checkpoint') and env['GITHUB_SHA'] != recovery.HEAD and
+                env.get('GITHUB_RUN_ID') != str(recovery.RUN), 'Invalid S1 recovery dispatch')
+        if env.get('R28_SLOT'):
+            require(re.fullmatch(r'[1-9][0-9]?', env['R28_SLOT']) and int(env['R28_SLOT']) >= 2,
+                    'The S1 continuation cannot recalculate slot one')
+    parent = env.get('R28_PARENT_RUN')
+    require(not parent or (resume and mode == 'build-apk' and parent == str(recovery.RUN) and
+            env.get('R28_SLOT') == '2'), 'Unexpected cross-run checkpoint')
     if mode == 'verify-inputs':
-        require(not any(inputs.get(k) for k in ('ticket_id', 'ticket_sha', 'owner_alias_sha')),
-                'Source verification cannot consume owner ticket or reservation inputs')
+        require(not any(inputs.get(k) for k in ('resume', 'ticket_id', 'ticket_sha', 'owner_alias_sha')),
+                'Source verification cannot consume an owner reservation or external checkpoint')
+    if mode == 'verify-checkpoint':
+        require(resume and re.fullmatch('[0-9a-f]{64}', inputs.get('owner_alias_sha') or '') and
+                not any(inputs.get(k) for k in ('ticket_id', 'ticket_sha', 'preflight_run_id')),
+                'Private checkpoint verification requires the S1 selector and one owner Draft commitment')
     return mode
 
 
@@ -43,6 +59,14 @@ def start():
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
     dispatch(os.environ, event)
     genesis = digest(Path(__file__).with_name('upstream-lock.json'))
+    if recovery.selector(event['inputs'].get('resume')):
+        import recovery210_receipt
+        require(genesis == recovery.GENESIS, 'Recovery inputs differ from the S1 origin')
+        recovery.compatible_checkout(os.environ['GITHUB_SHA'])
+        manifest = recovery210_receipt.accept(bridge.auth_api(), os.environ.get('R210_RECOVERY_RECEIPT', ''))
+        bridge.output(genesis=genesis, ordinal=2, parent=manifest['sha256'], parent_identity=manifest['identity'],
+                      origin=recovery.RUN, manifest=recovery.MANIFEST, manifest_sha=recovery.MANIFEST_SHA)
+        return
     bridge.output(genesis=genesis, ordinal=1, parent=genesis, parent_identity=genesis,
                   origin='', manifest='', manifest_sha='')
 

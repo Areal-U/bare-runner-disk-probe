@@ -107,7 +107,7 @@ def read_transfer(d, ctx, stem, receipt_schema):
 
 def take(args):
     ctx=qc.origin(args)
-    register=qc.route(qc.document(args.ticket),qc.document(args.ledger),ctx,'cipher')
+    register=qc.route(args.ticket,qc.document(args.ledger),ctx,'cipher')
     check_run(qc.document(args.inputs/'run.json'),ctx)
     stem=f"r210-{ctx['run']}-a1-s{ctx['ordinal']:02}-"
     facts,seal,cipher_path=read_transfer(args.inputs,ctx,stem,SCHEMA)

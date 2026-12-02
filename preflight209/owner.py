@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'preflight28' / part) for part in ('control', 'bridge')]
 from admission import PagedOwnerDraft, RELEASE_ID, REPO, REPO_ID, admit, encode, require
 import storage_admission as storage
+import recovery210 as recovery
 
 BRANCH = 'bare-coexist-v2.0.10'
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
@@ -60,7 +61,7 @@ def doc(api, release, name, aid, digest, created, *, producer_claim=False):
     # The binder writes the origin claim with GITHUB_TOKEN. Owner-authored
     # tickets and ACKs use the independent personal identity.
     uploader = row['uploader']
-    from_ci = producer_claim and name == CLAIM and (uploader.get('login'), uploader.get('id')) == (
+    from_ci = producer_claim and name in (CLAIM, claim_name(recovery.SELECTOR)) and (uploader.get('login'), uploader.get('id')) == (
         'github-actions[bot]', 41898282)
     require(type(row['id']) is int and row['id'] > 0 and (aid == 'lookup' or aid == row['id']) and type(row['size']) is int and 0 < row['size'] <= 16 * 1024 and
             (owner_account(uploader) or from_ci) and instant(row['created_at']) <= created,
@@ -86,8 +87,24 @@ def validate_identity(env, event, run, head):
 
 
 def resume_input(event):
-    require(event['inputs'].get('resume') in ('', None), 'Fresh production does not accept an external checkpoint or old run')
-    return None
+    return recovery.selector(event['inputs'].get('resume'))
+
+
+def ticket_name(head, resume):
+    suffix = f'-after-{recovery.RUN}' if resume else ''
+    return f'{CAMPAIGN}-{head}{suffix}-ticket.json'
+
+
+def claim_name(resume):
+    return f'{CAMPAIGN}-after-{recovery.RUN}-claim.json' if resume else CLAIM
+
+
+def holder_fields(head, genesis, rid, ticket_id, ticket_sha, ack_id, ack_sha, nonce):
+    return dict(schema=1, campaign=CAMPAIGN, repository_id=REPO_ID, workflow=WORKFLOW, branch=BRANCH,
+                head=head, genesis=genesis, release_id=RELEASE_ID, origin_run=rid, producer_attempt=1,
+                ticket_asset_id=ticket_id, ticket_sha=ticket_sha, collector_ack_asset_id=ack_id,
+                collector_ack_sha=ack_sha, registration_nonce=nonce,
+                destination_commitment=DESTINATION_HASH, recipient=RECIPIENT)
 
 
 def validate_route(ticket, ack, *, head, genesis, created, now, resume, terminal_delivery=False):
@@ -100,7 +117,12 @@ def validate_route(ticket, ack, *, head, genesis, created, now, resume, terminal
             'Owner registration does not bind the fixed production head, inputs, product and free storage policy')
     require('resume' in ticket and 'resume' in ack and ticket['resume'] == ack['resume'] == resume,
             'Different continuation or an old claim used as a production origin')
-    require(resume is None, 'A new production origin is required')
+    require(resume is None or (recovery.encode(resume) == recovery.encode(recovery.SELECTOR) and
+            head != recovery.HEAD and genesis == recovery.GENESIS),
+            'A new head and the frozen S1 checkpoint are required')
+    if resume:
+        require(all(recovery.encode(doc.get('resume')) == recovery.encode(resume) for doc in (ticket, ack)),
+                'Ambiguous continuation in the owner registration')
     fields = ('destinations', 'registration_nonce', 'owner_receiver_work', 'pickup_mode',
               'pickup_reserve_seconds', 'expires_at', 'storage_valid_until')
     require(pick(ticket, fields) == pick(ack, fields), 'Independent owner acknowledgement or destination differs')
@@ -132,7 +154,7 @@ def bind(api, env, event, ticket_id, ticket_sha, genesis, *, verify_only=False, 
     created = instant(run['created_at'])
     resume = resume_input(event)
     release = api.draft(RELEASE_ID)
-    ticket_id, ticket = doc(api, release, f'{CAMPAIGN}-{head}-ticket.json', ticket_id, ticket_sha, created)
+    ticket_id, ticket = doc(api, release, ticket_name(head, resume), ticket_id, ticket_sha, created)
     ack_id, ack_sha, nonce = ticket['collector_ack_asset_id'], ticket['collector_ack_sha'], ticket['registration_nonce']
     ack_id, ack = doc(api, release, f'{CAMPAIGN}-ack-{nonce}.json', ack_id, ack_sha, created)
     latest = validate_route(ticket, ack, head=head, genesis=genesis, created=created, now=clock(), resume=resume,
@@ -165,13 +187,17 @@ def bind(api, env, event, ticket_id, ticket_sha, genesis, *, verify_only=False, 
                     raise
                 print(f'Owner admission read {index+1}: {error}; requiring a new full inventory', flush=True)
 
-    holder = dict(schema=1, campaign=CAMPAIGN, repository_id=REPO_ID, workflow=WORKFLOW, branch=BRANCH,
-                  head=head, genesis=genesis, release_id=RELEASE_ID, origin_run=rid, producer_attempt=1,
-                  ticket_asset_id=ticket_id, ticket_sha=ticket_sha, collector_ack_asset_id=ack_id,
-                  collector_ack_sha=ack_sha, registration_nonce=nonce,
-                  destination_commitment=DESTINATION_HASH, recipient=RECIPIENT)
+    holder = holder_fields(head, genesis, rid, ticket_id, ticket_sha, ack_id, ack_sha, nonce)
+    if resume:
+        prior = recovery.physical_origin(api)
+        require(rid != recovery.RUN and instant(prior['updated_at']) <= created,
+                'Successor did not start after the original stopped')
+        original, _, _ = recovery.origin_owner(api, release, prior)
+        require(ticket_id != recovery.TICKET and ack_id != recovery.ACK and
+                nonce != original['registration_nonce'], 'Continuation reuses the prior owner registration')
+        holder.update(resume=resume, **recovery.PARENT_CLAIM_FIELDS)
     window()
-    claim = admit('recover' if verify_only else 'compute', holder, api, name=CLAIM, before_write=window)
+    claim = admit('recover' if verify_only else 'compute', holder, api, name=claim_name(resume), before_write=window)
     window()
     return dict(claim=claim, claim_asset_id=claim, latest_start=latest, storage_ceiling=ceiling,
                 storage_until=until, draft_id=RELEASE_ID, ticket_asset_id=ticket_id, collector_ack_asset_id=ack_id)
