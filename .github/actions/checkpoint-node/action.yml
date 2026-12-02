@@ -1,0 +1,8 @@
+name: Locate the checkpoint action's Node runtime
+description: Return the runner's Node 24 executable for the checkpoint checks
+outputs:
+  executable:
+    description: Absolute path to the Node binary used by this action
+runs:
+  using: node24
+  main: index.cjs
