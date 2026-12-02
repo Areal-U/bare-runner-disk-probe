@@ -27,6 +27,8 @@ class OwnerPackets(unittest.TestCase):
         self.service = Service()
         s = self.service
         self.enterContext(patch.object(rescue.owner, 'DESTINATION_HASH', rescue.owner.sha(rescue.owner.encode(s.dest))))
+        self.enterContext(patch.object(rescue.owner, 'OWNER_WORK_SHA',
+                                       rescue.owner.sha(s.ticket['owner_receiver_work'].encode('utf-8'))))
         n = self.outcome = json.loads((self.producer.normal/'outcome.json').read_bytes())
         self.ctx = {k:n[k] for k in producer.owner_recovery.FIELDS}
         self.root = self.producer.tmp/'owner-inputs'
@@ -36,21 +38,21 @@ class OwnerPackets(unittest.TestCase):
                       outcome_id=301,out=self.producer.tmp/'private-checkpoint.tar.zst')
         s.run.update(id=n['run'], head_sha=n['producer_sha'], updated_at='2026-11-28T03:00:00Z')
         for doc in (s.ack,s.ticket):
-            doc.update(head=n['producer_sha'],genesis=n['parent_sha'],resume=rescue.owner.unpublished.SELECTOR,
+            doc.update(head=n['producer_sha'],genesis=n['parent_sha'],resume=None,
                        recipient=rescue.owner.RECIPIENT)
         s.deposit()
         claim=dict(schema=1,campaign=rescue.owner.CAMPAIGN,repository_id=rescue.owner.REPO_ID,
                    release_id=rescue.owner.RELEASE_ID,branch=rescue.owner.BRANCH,workflow=rescue.owner.WORKFLOW,
                    head=n['producer_sha'],genesis=n['parent_sha'],producer_attempt=1,origin_run=n['run'],
                    recipient=rescue.owner.RECIPIENT,destination_commitment=rescue.owner.DESTINATION_HASH,
-                   resume=s.ticket['resume'],ticket_sha=rescue.owner.sha(s.bytes[s.ticket_id]),ticket_asset_id=s.ticket_id,
+                   ticket_sha=rescue.owner.sha(s.bytes[s.ticket_id]),ticket_asset_id=s.ticket_id,
                    collector_ack_sha=s.ticket['collector_ack_sha'],collector_ack_asset_id=s.ack_id,
-                   collector_registration_id=s.ticket['collector_registration_id'])
+                   registration_nonce=s.ticket['registration_nonce'])
         self.bot = dict(login=rescue.BOT[0],id=rescue.BOT[1])
         self.when = '2026-11-28T02:00:00Z'
-        self.put(97,f'{rescue.owner.CAMPAIGN}-after-{rescue.owner.unpublished.RUN}-claim.json',rescue.owner.encode(claim))
+        self.put(97,rescue.owner.CLAIM,rescue.owner.encode(claim))
         self.args.claim_sha=rescue.owner.sha(s.bytes[97])
-        self.stem = f'r209-{n["run"]}-a1-s01-'
+        self.stem = f'r210-{n["run"]}-a1-s01-'
         self.put(301,self.stem+'packet-outcome.json',json.dumps(n,sort_keys=True).encode('ascii'))
         self.args.outcome_sha=rescue.owner.sha(s.bytes[301])
         data=(self.producer.normal/'checkpoint.cms').read_bytes()
@@ -64,11 +66,11 @@ class OwnerPackets(unittest.TestCase):
             digest=rescue.owner.sha(material)
             aid=310+2*i
             self.put(aid,name,material)
-            piece=dict(schema='r209-checkpoint-piece-v1',claim=97,index=i,count=2,offset=lo,bytes=len(material),
+            piece=dict(schema='r210-checkpoint-piece-v1',claim=97,index=i,count=2,offset=lo,bytes=len(material),
                        sha256=digest,outcome=n,meter_barrier=False)
             cache=dict(id=810+i,key=packets.key(i),ref='refs/heads/'+rescue.owner.BRANCH,
                        version=packets.version('packet'),size_in_bytes=len(material)+4096)
-            sidecar=dict(schema='bare-personal-209-private-packet-v1',release=rescue.owner.RELEASE_ID,piece=piece,
+            sidecar=dict(schema='bare-personal-210-private-packet-v1',release=rescue.owner.RELEASE_ID,piece=piece,
                          cache=cache,stage=dict(name=name,id=aid,bytes=len(material),sha256=digest))
             self.sidecars.append(sidecar)
             self.put(aid+1,name+'.json',packets.data(sidecar))
@@ -105,6 +107,31 @@ class OwnerPackets(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'different object'):
             self.run_rescue()
         self.assertEqual(self.args.out.read_bytes(),b'different previous recovery')
+
+    def test_claim_binds_current_campaign_origin_and_owner_registration(self):
+        s = self.service
+        row = next(r for r in s.assets if r['id'] == self.args.claim)
+        claim = json.loads(s.bytes[self.args.claim])
+        legacy = dict(claim)
+        del legacy['registration_nonce']
+        legacy['collector_registration_id'] = 'obsolete-test-registration'
+        wrong_nonce = '0' * len(claim['registration_nonce'])
+        self.assertNotEqual(wrong_nonce, claim['registration_nonce'])
+        cases = (
+            ('bare-personal-209-origin-claim.json', dict(claim, campaign='bare-personal-209'), 'Claim does not bind'),
+            (rescue.owner.CLAIM, dict(claim, resume={'origin_run': 17}), 'Claim does not bind'),
+            (rescue.owner.CLAIM, dict(claim, prior_claim_asset_id=88), 'Claim does not bind'),
+            (rescue.owner.CLAIM, legacy, 'Claim does not bind'),
+            (rescue.owner.CLAIM, dict(claim, registration_nonce=wrong_nonce), 'Different owner registration or ACK'),
+        )
+        for name, candidate, error in cases:
+            value = rescue.owner.encode(candidate)
+            sha = rescue.owner.sha(value)
+            with self.subTest(name=name, claim_sha=sha), patch.dict(s.bytes, {row['id']: value}), \
+                    patch.dict(row, name=name, digest='sha256:'+sha, size=len(value)), \
+                    patch.object(self.args, 'claim_sha', sha), self.assertRaisesRegex(ValueError, error):
+                self.run_rescue()
+            self.assertFalse(self.args.out.exists())
 
     def test_foreign_origin_missing_data_and_wrong_key(self):
         s=self.service

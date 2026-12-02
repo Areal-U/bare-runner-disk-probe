@@ -33,7 +33,7 @@ class ReadPolicy(unittest.TestCase):
     def setUp(self):
         self.now = int(time.time())
         self.raw = sample(self.now)
-        self.env = {'BARE_GENERATION':'2.0.9'}
+        self.env = {'BARE_GENERATION':'2.0.10'}
 
     def test_actual_route_policy_field_and_optional_banner(self):
         self.assertEqual(policy.decode_page(self.raw,self.now),10)

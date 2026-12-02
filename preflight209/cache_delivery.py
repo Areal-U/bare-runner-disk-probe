@@ -21,7 +21,7 @@ import terminal_draft
 
 
 SAVE_STEP = 'Save exact original ciphertext and seal for independent fallback'
-RECEIPT_SCHEMA = 'bare-personal-209-private-cache-receipt-v1'
+RECEIPT_SCHEMA = 'bare-personal-210-private-cache-receipt-v1'
 SUFFIXES = ('apk.age', 'apk-seal.json', 'apk-owner-receipt.json')
 
 
@@ -32,19 +32,21 @@ def check_origin(env):
     require(env['GITHUB_JOB'] == 'deliver-cached-apk' and env['GITHUB_RUN_ATTEMPT'] == '1'
             and env['GITHUB_REPOSITORY'] == owner.REPO and env['GITHUB_REF'] == 'refs/heads/' + owner.BRANCH
             and env['GITHUB_ACTOR'] == owner.OWNER['login'] and env['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+            and env.get('BARE_GENERATION') == owner.VERSION and env.get('GITHUB_WORKFLOW_REF') == normal.WORKFLOW
+            and env.get('R209_RELAY_TRIAL', 'false') == 'false'
             and env['CLAIM'] == env['REGISTERED_CLAIM']
             and owner_apk.hash_string(env['SEAL_SHA'], 64) and owner_apk.hash_string(env['CIPHER_SHA'], 64)
             and str(int(env['CACHE_ID'])) == env['CACHE_ID'] and int(env['CACHE_ID']) > 0
             and 0 < int(env['CIPHER_BYTES']) <= owner_apk.CIPHER_CAP,
             'Foreign physical origin, claim or sealed bytes')
-    key = f"bare-personal-209-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{env['CIPHER_SHA']}"
+    key = f"bare-personal-210-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{env['CIPHER_SHA']}"
     require(env['CACHE_KEY'] == key, 'Wrong terminal cache for this worker')
     return ctx
 
 
 def check_service(env, ctx, get):
     run, slot = ctx['run'], ctx['ordinal']
-    name = f'bare-personal-209-owner-{run}-a1-s{slot}'
+    name = f'bare-personal-210-owner-{run}-a1-s{slot}'
     require(artifact_poll.lookup(run, name, get, repo=owner.REPO, head=ctx['producer_sha']) is None,
             'An original owner Artifact exists: reconcile it first')
     key, ref = env['CACHE_KEY'], env['GITHUB_REF']
@@ -85,16 +87,7 @@ def publish(folder, env, api, *, clock=time.time):
     ctx = check_origin(env)
     require(env['CACHE_HIT'] == 'true' and env['CACHE_MATCH'] == env['CACHE_KEY'], 'Not an exact cache hit')
     raw, cipher = check_files(folder, env, ctx)
-    prefix = f"r209-{ctx['run']}-a1-s{ctx['ordinal']:02}"
-    receipt_schema = RECEIPT_SCHEMA
-    diagnostic = env.get('R209_RELAY_TRIAL') == 'true'
-    if diagnostic:
-        # The canonical production receiver only recognizes unprefixed assets
-        # and RECEIPT_SCHEMA. A guarded trial is independently readable only.
-        prefix = normal.private_stem()
-        require(prefix == f"trial-r209-{ctx['run']}-a1-s02" and ctx['ordinal'] == 2,
-                'Wrong diagnostic cache delivery namespace')
-        receipt_schema = 'bare-personal-209-diagnostic-cache-receipt-v1'
+    prefix = f"r210-{ctx['run']}-a1-s{ctx['ordinal']:02}"
     options = dict(origin_prefix=prefix)
     size = int(env['CIPHER_BYTES'])
     initial = normal.list_private(api)
@@ -103,8 +96,7 @@ def publish(folder, env, api, *, clock=time.time):
     require(len(initial['assets']) + 2 * present.count(None) <= 1000, 'Insufficient private Draft capacity')
     latest = int(env['DELIVERY_LATEST'])
     def check_time():
-        now = clock()
-        require(now < latest if diagnostic else now <= latest, 'Owner transfer window closed')
+        require(clock() <= latest, 'Owner transfer window closed')
     check_time()
     with cipher.open('rb') as data:
         part = normal.put(SUFFIXES[0], data, 0, size, env['CIPHER_SHA'], **options)
@@ -114,7 +106,7 @@ def publish(folder, env, api, *, clock=time.time):
     seen = io.BytesIO()
     api.download(seal['id'], len(raw), env['SEAL_SHA'], seen)
     require(seen.getvalue() == raw, 'Private seal bytes differ')
-    receipt = dict(schema=receipt_schema, origin=ctx, repository_id=owner.REPO_ID, release_id=owner.RELEASE_ID,
+    receipt = dict(schema=RECEIPT_SCHEMA, origin=ctx, repository_id=owner.REPO_ID, release_id=owner.RELEASE_ID,
                    recipient=owner.RECIPIENT, destination_commitment=owner.DESTINATION_HASH,
                    source_cache=dict(id=int(env['CACHE_ID']), key=env['CACHE_KEY'], ref=env['GITHUB_REF']),
                    cipher=part, seal=seal)
@@ -129,12 +121,7 @@ def publish(folder, env, api, *, clock=time.time):
                 and row['size'] == rec['bytes'] for row, rec in zip(rows, (part, seal, saved))),
             'Private objects changed during readback')
     visibility_deadline = clock() + 480
-    if diagnostic:
-        visibility_deadline = min(visibility_deadline, latest)
     require(normal.visibility(api, rows, visibility_deadline)[0], 'Anonymous denial not confirmed for private objects')
-    if diagnostic:
-        # The diagnostic binding expires at this instant, including its final readback.
-        check_time()
     return dict(run=ctx['run'], ordinal=ctx['ordinal'], claim=ctx['claim'], receipt_id=saved['id'],
                 receipt_sha=saved['sha256'], cipher_id=part['id'], seal_id=seal['id'])
 

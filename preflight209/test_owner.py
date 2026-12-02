@@ -26,14 +26,15 @@ class Service:
         self.dest = {'apk': 'sample-final', 'cipher': 'sample-cipher', 'ledger': 'sample-ledger'}
         common = dict(schema=1, campaign=owner.CAMPAIGN, repository_id=owner.REPO_ID, release_id=owner.RELEASE_ID,
                       workflow=owner.WORKFLOW, branch=owner.BRANCH, head=self.run['head_sha'], genesis='f' * 64,
-                      bare_revision=owner.UPSTREAM, version_name=owner.VERSION, version_code=802000915,
+                      bare_revision=owner.UPSTREAM, version_name=owner.VERSION, version_code=802001015,
                       package='org.barebrowser.personal', abi='arm64-v8a', recipient=owner.RECIPIENT,
                       final_certificate_sha256=owner.CERT, artifact_ceiling_bytes=owner.CEILING,
                       storage_policy=owner.storage.POLICY, resume=None, destinations=self.dest, registration_nonce=self.nonce,
-                      collector_registration_id='Automation_' + '3' * 32, expires_at='2026-12-04T09:00:00Z',
+                      owner_receiver_work='private-test-work', pickup_mode=owner.PICKUP_MODE,
+                      pickup_reserve_seconds=10800, expires_at='2026-12-04T09:00:00Z',
                       storage_valid_until='2027-01-04T09:00:00Z')
         self.ack = dict(common, state='collector-read-back-owner-reservation', observed_at='2026-11-27T10:00:00Z',
-                        valid_until='2026-12-04T09:00:00Z', poll_seconds=3600, pickup_retry_seconds=3600)
+                        valid_until='2026-12-04T09:00:00Z')
         self.ticket = dict(common, issued_at='2026-11-27T12:00:00Z', collector_ack_asset_id=1000)
 
     def put(self, aid, name, data, created='2026-11-27T20:00:00Z'):
@@ -42,11 +43,11 @@ class Service:
         self.bytes[aid] = data
 
     def deposit(self):
-        self.put(self.ack_id, 'bare-personal-209-ack-' + self.nonce + '.json', owner.encode(self.ack))
+        self.put(self.ack_id, 'bare-personal-210-ack-' + self.nonce + '.json', owner.encode(self.ack))
         self.ticket['collector_ack_sha'] = owner.sha(self.bytes[self.ack_id])
         suffix = f"-after-{self.ticket['resume']['origin_run']}" if self.ticket['resume'] else ''
         self.ticket['collector_ack_asset_id'] = self.ack_id
-        self.put(self.ticket_id, f'bare-personal-209-{self.ticket["head"]}{suffix}-ticket.json', owner.encode(self.ticket))
+        self.put(self.ticket_id, f'bare-personal-210-{self.ticket["head"]}{suffix}-ticket.json', owner.encode(self.ticket))
 
     def draft(self, rid):
         assert rid == owner.RELEASE_ID
@@ -90,11 +91,13 @@ class Service:
 class Owner(unittest.TestCase):
     def setUp(self):
         self.sleep = self.enterContext(patch.object(owner.time, 'sleep'))
+        self.enterContext(patch.object(owner, 'OWNER_WORK_SHA', owner.sha(b'private-test-work')))
         self.s = Service()
         self.expected = owner.sha(owner.encode(self.s.dest))
         self.env = dict(GITHUB_REPOSITORY=owner.REPO, GITHUB_REF='refs/heads/'+owner.BRANCH, GITHUB_RUN_ATTEMPT='1',
                         GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_RUN_ID='118', GITHUB_SHA='4'*40,
-                        RUNNER_ENVIRONMENT='github-hosted')
+                        RUNNER_ENVIRONMENT='github-hosted', BARE_GENERATION=owner.VERSION,
+                        GITHUB_WORKFLOW_REF=f'{owner.REPO}/{owner.WORKFLOW}@refs/heads/{owner.BRANCH}')
         self.event = dict(sender=owner.OWNER, repository={'id': owner.REPO_ID}, inputs={'mode':'build-apk'})
         self.now = datetime(2026,11,28,0,0,30,tzinfo=timezone.utc)
 
@@ -148,6 +151,7 @@ class Owner(unittest.TestCase):
     def test_changed_evidence(self):
         edits = [('version_code',802000415),('bare_revision','3'*40),('branch','bare-coexist-v2.0.4'),
                  ('final_certificate_sha256','9'*64),('recipient','other-receiver'),('genesis','1'*64),
+                 ('owner_receiver_work','other'),('pickup_mode','scheduled'),('pickup_reserve_seconds',0),
                  ('artifact_ceiling_bytes',owner.CEILING+1),('destinations',{'apk':'other'})]
         for k,v in edits:
             for both in (False,True):
@@ -178,53 +182,22 @@ class Owner(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'bytes'): self.call()
         self.assertEqual(self.s.posts,0)
 
-    def test_new_ticket_for_physical_continuation(self):
+    def test_fresh_run_rejects_old_and_external_parents_before_claim(self):
         self.s.deposit()
-        original = self.call()
-        self.s.prior[118] = dict(self.s.run, status='completed', conclusion='failure', updated_at='2026-11-28T00:00:12Z')
-        self.env['GITHUB_RUN_ID'] = '119'
-        self.s.run = dict(self.s.run, id=119, created_at='2026-11-28T00:00:18Z')
-        resume = dict(origin_run=118, ordinal=1, manifest_id=9000, manifest_sha='b'*64)
-        self.event['inputs']['resume'] = json.dumps(resume)
-        self.s.ticket['resume'] = self.s.ack['resume'] = resume
-        self.s.ack_id, self.s.ticket_id = 1010, 1011
-        self.s.nonce = self.s.ack['registration_nonce'] = self.s.ticket['registration_nonce'] = 'd'*40
-        self.s.deposit()
-        for key, value in [('conclusion', 'success'), ('status', 'in_progress'), ('head_sha', 'a'*40)]:
-            prior = self.s.prior[118]
-            with self.subTest(k=key), patch.dict(prior, {key:value}), self.assertRaises(ValueError): self.call()
-        with patch.dict(self.event['inputs'], {'resume': json.dumps(dict(resume,ordinal=2))}), self.assertRaises(ValueError):
-            self.call()
-        saved = dict(id=181, size_in_bytes=10000, expires_at='2026-12-01T00:00:00Z', expired=False,
-                     name='bare-personal-209-owner-118-a1-s2')
-        self.s.prior_artifacts = [saved]
-        with self.assertRaisesRegex(ValueError,'Prior encrypted'): self.call()
-        self.s.prior_artifacts.clear()
-        partial = dict(id=7002,name='r209-118-a1-s02-apk.age-retry1')
-        self.s.assets.append(partial)
-        with self.assertRaisesRegex(ValueError,'private terminal'): self.call()
-        self.s.assets.pop()
-        self.s.sealed_caches = [dict(id=884, key='bare-personal-209-terminal-118-1-s2-'+'f'*64,
-                                    ref=self.env['GITHUB_REF'])]
-        with self.assertRaisesRegex(ValueError,'sealed cache'): self.call()
-        self.s.sealed_caches.clear()
-        resumed = self.call()
-        self.assertNotEqual(original['claim'], resumed['claim'])
-        self.assertEqual(resumed, self.call(lease=True))
-        self.assertEqual(self.s.posts, 2)
-        self.s.run = dict(self.s.run, id=120)
-        self.env['GITHUB_RUN_ID'] = '120'
-        with self.assertRaises(ValueError): self.call()
-        self.assertEqual(self.s.posts, 2)
+        for value in ({'kind': 'preserved-checkpoint-cold', 'origin_run': 46174169378},
+                      {'origin_run': 46480377137, 'ordinal': 6, 'manifest_id': 816113320, 'manifest_sha': 'a' * 64},
+                      {}, 'null'):
+            with self.subTest(value=value), patch.dict(self.event['inputs'], resume=json.dumps(value)):
+                with self.assertRaisesRegex(ValueError, 'external checkpoint'):
+                    self.call()
+                self.assertEqual(self.s.posts, 0)
 
-    def test_later_logical_slots_need_a_prior_physical_generation(self):
-        for ordinal, valid in ((12,True), (98,True), (99,False), (100,False), (0,False)):
-            with self.subTest(ordinal=ordinal):
-                r=dict(origin_run=118,ordinal=ordinal,manifest_id=1101,manifest_sha='e'*64)
-                event={'inputs':{'resume':json.dumps(r)}}
-                if valid: self.assertEqual(owner.resume_input(event),r)
-                else:
-                    with self.assertRaises(ValueError): owner.resume_input(event)
+    def test_previous_generation_or_separate_workflow_cannot_open_intake(self):
+        self.s.deposit()
+        for key, value in [('BARE_GENERATION', '2.0.9'), ('GITHUB_WORKFLOW_REF', 'other workflow')]:
+            with self.subTest(key=key), patch.dict(self.env, {key: value}), self.assertRaises(ValueError):
+                self.call()
+        self.assertEqual(self.s.posts, 0)
 
     def test_wrong_origin_attempt(self):
         self.s.deposit(); self.s.run['run_attempt']=2

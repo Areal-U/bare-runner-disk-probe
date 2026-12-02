@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconcile the official Bare 2.0.9 Android inputs and apply the Personal changes."""
+"""Reconcile the official Bare 2.0.10 Android inputs and apply the Personal changes."""
 
 import argparse
 import hashlib

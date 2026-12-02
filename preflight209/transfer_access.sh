@@ -34,7 +34,7 @@ case "${1-}" in
     sealed)
         take_directory exchange/slot209/owner
         take_file exchange/slot209/owner/seal.json
-        take_file exchange/slot209/owner/Bare-Personal-2.0.9-arm64-v8a.tar.age ;;
+        take_file exchange/slot209/owner/Bare-Personal-2.0.10-arm64-v8a.tar.age ;;
     probe)
         tmp=$(mktemp -d exchange/uid-check-XXXXXX)
         # Both owners may have made private directories when an assertion fails.

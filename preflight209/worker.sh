@@ -3,12 +3,20 @@
 set -euo pipefail
 case "$#:${1:-}" in
   0:) verify_source=false ;;
-  1:--verify-source-restore)
-    [[ ${GITHUB_JOB:-} == verify-restore && ${GITHUB_REF:-} == refs/heads/bare-209-s7-qc-recovery-20261201 &&
-       ( ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 2:46321411129 || ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 3:46391299493 || ${R28_SLOT:-}:${R28_PARENT_RUN:-} == 7:46480377137 ) && -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]]
+  1:--verify-inputs)
+    [[ ${GITHUB_REF:-} == refs/heads/bare-personal-2.0.10-preflight.1 &&
+       ${R28_SLOT:-} == 1 && -z ${R28_PARENT_RUN:-} && -z ${R28_COLLECTION_CLAIM:-} &&
+       -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]]
     verify_source=true ;;
   *) exit 2 ;;
 esac
+[[ ${BARE_GENERATION:-} == 2.0.10 && ${R209_APT_SCOPED:-} == true ]]
+# Both entries consume the same fixed release and source preparation.
+if [[ $verify_source == true ]]; then
+  python3 preflight209/campaign.py guard verify-inputs
+else
+  python3 preflight209/campaign.py guard build-apk
+fi
 repo=$PWD
 work=$RUNNER_TEMP/bare-official
 ex=$work/exchange
@@ -37,33 +45,28 @@ if [[ $verify_source == false ]]; then
   (( R209_SENDER_UNTIL <= worker_cutoff )) || export R209_SENDER_UNTIL=$worker_cutoff
 fi
 ctx=(docker compose exec -T -w /work/chromium/src -e DEPOT_TOOLS_UPDATE -e DEPOT_TOOLS_METRICS -e PYTHONDONTWRITEBYTECODE
-     -e R28_PARENT_RUN -e GITHUB_RUN_ID -e R28_SLOT -e R28_HEAD_SHA -e R28_PARENT_SHA -e R209_GENESIS -e R28_COLLECTION_CLAIM
+     -e R28_PARENT_RUN -e GITHUB_RUN_ID -e GITHUB_SHA -e R28_SLOT -e R28_HEAD_SHA -e R28_PARENT_SHA -e R209_GENESIS -e R28_COLLECTION_CLAIM
      -e R209_SENDER_UNTIL -e R209_FALLBACK_SECONDS)
 args=()
 if (( R28_SLOT > 1 )); then
-  if [[ $verify_source == true ]]; then
-    mv "$RUNNER_TEMP/r209-restore-trial"/parent.{json,tar.zst} "$stage/"
-  else
-    python3 -c 'import json,sys; json.dump(json.load(open(sys.argv[1]))["source"],sys.stdout)' "$RUNNER_TEMP/r28-normal/input.json" > "$stage/parent.json"
-    mv "$RUNNER_TEMP/r28-normal/checkpoint.tar.zst" "$stage/parent.tar.zst"
-  fi
+  python3 -c 'import json,sys; json.dump(json.load(open(sys.argv[1]))["source"],sys.stdout)' "$RUNNER_TEMP/r28-normal/input.json" > "$stage/parent.json"
+  mv "$RUNNER_TEMP/r28-normal/checkpoint.tar.zst" "$stage/parent.tar.zst"
   args=(--record /exchange/slot209/parent.json)
 fi
 bash "$repo/preflight209/transfer_access.sh" input
 prepare=("${ctx[@]}" chromium-builder python3 /exchange/r209/segment.py prepare "${args[@]}")
+"${prepare[@]}"
 if [[ $verify_source == true ]]; then
-  log="$RUNNER_TEMP/r209-source-prepare.log"
-  if ! "${prepare[@]}" 2>&1 | tee "$log"; then
-    # A successful full input comparison already excludes source differences.
-    if ! grep -q '^restore_input_verification ' "$log"; then
-      "${ctx[@]}" chromium-builder python3 /exchange/r209/private_restore_trial.py diagnose-inputs
-    fi
-    exit 1
-  fi
-  "${ctx[@]}" chromium-builder python3 /exchange/r209/private_restore_trial.py check-prepared
+  "${ctx[@]}" chromium-builder python3 /exchange/r209/verify_inputs.py sample /exchange/slot209
+  destination=$RUNNER_TEMP/bare-210-input-check
+  mkdir -m 0700 "$destination"
+  for file in receipt.json sample.tar.zst; do
+    "${ctx[@]}" chromium-builder cat "/exchange/slot209/$file" > "$destination/$file"
+  done
+  output_sha=$(sha256sum "$destination/receipt.json" | cut -d' ' -f1)
+  echo "receipt_sha=$output_sha" >> "$GITHUB_OUTPUT"
   exit 0
 fi
-"${prepare[@]}"
 # Both VMs' actual hosted starts bound the tail. Never take packing, upload
 # retry, acquisition or independent full readback minutes for compilation.
 end=$(( R209_SENDER_UNTIL - 45*60 - R209_FALLBACK_SECONDS ))

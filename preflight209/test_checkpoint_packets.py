@@ -23,7 +23,7 @@ class Capacity(unittest.TestCase):
         self.storage = 8997424157
         self.service_limit = 10
         self.expiry = int(time.time())+40*p.storage.DAY
-        self.ref = 'refs/heads/bare-coexist-v2.0.9'
+        self.ref = 'refs/heads/bare-coexist-v2.0.10'
         self.row = dict(id=10,key='keep',ref=self.ref,version='b'*64,size_in_bytes=self.storage)
         self.rows = [self.row]
         self.usage = (self.storage,1)
@@ -125,7 +125,7 @@ class SafeTar(unittest.TestCase):
         self.ws.mkdir()
         (self.ws/'preflight209').symlink_to(p.HERE,target_is_directory=True)
         self.env=patch.dict(os.environ,dict(GITHUB_WORKSPACE=str(self.ws),RUNNER_TEMP=str(self.root),
-                                           R209_PACKET_KIND='packet',BARE_GENERATION='2.0.9'))
+                                           R209_PACKET_KIND='packet',BARE_GENERATION='2.0.10'))
         self.env.start()
         p.stage_hook()
         p.reset('packet')
@@ -162,17 +162,17 @@ class SafeTar(unittest.TestCase):
 
     def test_existing_signed_private_ack_prevents_second_publication(self):
         ctx = {'run':987,'ordinal':1,'attempt':1,'producer_sha':'c'*40}
-        ref = 'refs/heads/bare-coexist-v2.0.9'
+        ref = 'refs/heads/bare-coexist-v2.0.10'
         with patch.dict(os.environ,{'GITHUB_REF':ref,'R28_COLLECTION_CLAIM':'876'}), \
                 patch.object(p.normal,'context',return_value=ctx),patch.object(p.normal,'R209',True), \
-                patch.object(p.normal,'ROOT',self.root),patch.object(p.normal,'private_stem',return_value='r209-987-a1-s01',create=True):
+                patch.object(p.normal,'ROOT',self.root),patch.object(p.normal,'private_stem',return_value='r210-987-a1-s01',create=True):
             p.b.openssl('req','-new','-x509','-newkey','rsa:2048','-keyout',self.root/'key.pem',
                         '-out',self.root/'writer.pem','-nodes','-subj','/CN=packet-receipt-test','-days','1')
             directory=p.folder('packet')
             piece={'index':0,'claim':876,'bytes':3,'sha256':p.sha(b'one'),'outcome':{'status':'candidate'},
                    'meter_barrier':True}
             row=dict(id=12,key=p.key(0),ref=ref,version=p.version('packet'),size_in_bytes=512)
-            stage=dict(id=543,name='r209-987-a1-s01-packet-000',bytes=3,sha256=p.sha(b'one'))
+            stage=dict(id=543,name='r210-987-a1-s01-packet-000',bytes=3,sha256=p.sha(b'one'))
             (directory/'piece.bin').write_bytes(b'one')
             (directory/'piece.json').write_bytes(p.data(piece))
             ack=p.make_receipt(piece,row,stage)

@@ -18,7 +18,7 @@ from itertools import zip_longest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import checkpoint
 
-FORMAT = "bare-personal-209-source-tools-1"
+FORMAT = "bare-personal-210-source-tools-1"
 STORES = {"src": "third_party/depot_tools/.cipd_bin/.cipd/pkgs",
           "depot_tools": ".cipd_bin/.cipd/pkgs"}
 REQUIRED = {("src", "."), ("depot_tools", "."), ("src", "DEPS"), ("depot_tools", "autoninja"),

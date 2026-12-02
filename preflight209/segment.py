@@ -71,6 +71,7 @@ def verify_frontier(current, saved):
 
 def prepare(record_path, *, command=('autoninja',)):
     require(Path.cwd() == SRC and not OUT.exists(), 'Source root or fresh output differs')
+    depot_marker.normalize(SRC)
     heads = adjust_git_inputs()
     if record_path:
         rec = json.loads(record_path.read_text())
@@ -83,7 +84,6 @@ def prepare(record_path, *, command=('autoninja',)):
         # The immutable predecessor is still independently readable in the
         # owner's Draft. Reclaim its local compressed copy before compiling.
         (WORK/'parent.tar.zst').unlink()
-        depot_marker.restore_s1_marker(SRC, accepted['inputs'])
         result = input_state.restore(STATE/'inputs.gz')
         print('restore_input_verification', json.dumps(result), flush=True)
         require(result['skipped'] == 0, 'Source snapshot differs from accepted parent')
@@ -99,7 +99,9 @@ def prepare(record_path, *, command=('autoninja',)):
         print('R209_COLD_PATHS_AND_MODES_VERIFIED entries=' + str(initial_entries), flush=True)
         STATE.mkdir()
         (STATE/'git-heads.json').write_bytes(encode(heads))
-        print('cold_source_snapshot', input_state.record(STATE/'inputs.gz'), flush=True)
+        snapshot = input_state.record(STATE/'inputs.gz')
+        (WORK/'source-count').write_text(str(snapshot['recorded']))
+        print('cold_source_snapshot', snapshot, flush=True)
     before = plan(command)
     if record_path:
         verify_frontier(before, (STATE/'frontier.json').read_bytes())

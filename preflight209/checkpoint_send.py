@@ -50,7 +50,7 @@ def create_piece(source,outcome,index,count,size):
             digest.update(block)
             dest.write(block)
             remaining-=len(block)
-    piece = dict(schema='r209-checkpoint-piece-v1',claim=p.b.env_int('R28_COLLECTION_CLAIM'),index=index,
+    piece = dict(schema='r210-checkpoint-piece-v1',claim=p.b.env_int('R28_COLLECTION_CLAIM'),index=index,
                  count=count,offset=index*p.PACKET_BYTES,bytes=size,sha256=digest.hexdigest(),outcome=outcome,
                  meter_barrier=True)
     return piece

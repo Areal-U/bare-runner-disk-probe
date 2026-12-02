@@ -45,7 +45,7 @@ def api_source(d, sealed, owner_args, extra=False):
         for name in ('seal.json',qc.CIPHER):
             z.write(sealed/name,name)
         if extra: z.writestr('other',b'forbidden')
-    row=dict(id=1190,name=f"bare-personal-209-owner-{ctx['run']}-a1-s{ctx['ordinal']}",size_in_bytes=arch.stat().st_size,
+    row=dict(id=1190,name=f"bare-personal-210-owner-{ctx['run']}-a1-s{ctx['ordinal']}",size_in_bytes=arch.stat().st_size,
              digest='sha256:'+qc.sha(arch),expired=False,created_at='2026-12-01T00:01:11Z',expires_at='2026-12-02T00:01:11Z',
              workflow_run=dict(id=ctx['run'],head_sha=ctx['producer_sha'],head_branch=owner.BRANCH,
                                repository_id=owner.REPO_ID,head_repository_id=owner.REPO_ID))
@@ -144,12 +144,12 @@ class Admission(unittest.TestCase):
                 (d/p).write_bytes(qc.encode(x))
             save('124.bin',seal)
             testtime='2026-11-27T07:45:50.1234567Z'
-            key=f"bare-personal-209-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{seal['sha']}"
+            key=f"bare-personal-210-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{seal['sha']}"
             def job(name, ident,step):
                 return dict(id=ident,name='slot02 / '+name,run_id=ctx['run'],run_attempt=1,status='completed',conclusion='success',
                             head_sha=ctx['producer_sha'],head_branch=owner.BRANCH,steps=[dict(name=step,conclusion='success',
                             started_at='2026-11-27T07:45:49Z',completed_at='2026-11-27T07:46:06Z')])
-            prefix=f"r209-{ctx['run']}-a1-s{ctx['ordinal']:02}-"
+            prefix=f"r210-{ctx['run']}-a1-s{ctx['ordinal']:02}-"
             def partref(idx,suffix):
                 f=d/(str(idx)+'.bin'); return dict(id=idx,name=prefix+suffix,bytes=f.stat().st_size,sha256=qc.sha(f))
             a=partref(123,'apk.age'); b=partref(124,'apk-seal.json')
@@ -225,13 +225,13 @@ def run(*args, **kwargs):
     return subprocess.run([str(x) for x in args], capture_output=True, check=True, **kwargs)
 
 
-def fixture(d, sdk, jar, key, official):
-    # Real official 2.0.9 ELF and extension bytes. Only the reduced manifest is synthesized.
+def fixture(d, sdk, jar, key, official, *, version=qc.VERSION, code=qc.CODE):
+    # Real official 2.0.10 ELF and extension bytes. Only the reduced manifest is synthesized.
     ns = 'http://schemas.android.com/apk/res/android'
     ET.register_namespace('android',ns)
     def node(root, tag, **attrs):
         return ET.SubElement(root, tag, {'{'+ns+'}'+k:v for k,v in attrs.items()})
-    root=ET.Element('manifest', {'package':qc.PACKAGE,'{'+ns+'}versionCode':qc.CODE,'{'+ns+'}versionName':qc.VERSION})
+    root=ET.Element('manifest', {'package':qc.PACKAGE,'{'+ns+'}versionCode':code,'{'+ns+'}versionName':version})
     node(root,'uses-sdk',minSdkVersion='29',targetSdkVersion='36')
     for p in qc.PERMISSION_SUFFIXES:
         node(root,'permission',name=qc.PACKAGE+p,protectionLevel='signature')
@@ -272,7 +272,7 @@ def fixture(d, sdk, jar, key, official):
     return apk
 
 
-@unittest.skipUnless(os.getenv('R209_OFFICIAL_APK'), 'requires explicitly selected real SDK and official 2.0.9 APK')
+@unittest.skipUnless(os.getenv('R209_OFFICIAL_APK'), 'requires explicitly selected real SDK and official 2.0.10 APK')
 class AndroidReplay(unittest.TestCase):
     def test_real_official_and_private_flow(self):
         sdk,official,jar,key = [Path(os.environ['R209_'+n]) for n in
@@ -313,9 +313,10 @@ class AndroidReplay(unittest.TestCase):
 
         if os.getenv('R209_PRIOR_SIGNED'):
             old=Path(os.environ['R209_PRIOR_SIGNED'])
-            actual=run('java','-jar',sdk/'lib/apksigner.jar','verify','--print-certs',old).stdout.decode()
-            cert=actual.split('certificate SHA-256 digest: ')[1].splitlines()[0]
-            self.assertEqual(qc.collector.s1_label_resume.checked_final_certificate(cert),cert)
+            cert=qc.collector.s1_label_resume.checked_final_certificate(owner.CERT)
+            qc.check_prior_update(old,sdk,cert)
+            with self.assertRaisesRegex(ValueError,'Wrong final signer'):
+                qc.check_prior_update(old,sdk,qc.collector.CI_CERT)
             with self.assertRaisesRegex(ValueError,'Wrong package'):
                 qc.check_apk(old,sdk,cert)
         with tempfile.TemporaryDirectory() as tmp:
@@ -332,7 +333,6 @@ class AndroidReplay(unittest.TestCase):
                 args=context(seal=sealed/'seal.json',cipher=sealed/qc.CIPHER,sdk=sdk,out=clear,identity=identity)
                 # Exercise the same post-signing/readback APIs using isolated signing material and
                 # an unpublished owner-reply fixture. Never read the owner's signing/decryption key.
-                import owner
                 def store(name, value):
                     p=d/name; p.write_bytes(qc.encode(value)); return p
                 signing=d/'replay.p12'
@@ -342,24 +342,31 @@ class AndroidReplay(unittest.TestCase):
                 cert=hashlib.sha256(run('keytool','-exportcert','-keystore',signing,'-alias','fixture',
                                        '-storepass','test-password').stdout).hexdigest()
                 signed=d/'signed.apk'
-                run('java','-jar',sdk/'lib/apksigner.jar','sign','--ks',signing,'--ks-key-alias','fixture',
-                    '--ks-pass','pass:test-password','--v4-signing-enabled','false','--out',signed,apk)
+                prior_dir=d/'prior'
+                prior_dir.mkdir()
+                prior_candidate=fixture(prior_dir,sdk,jar,key,official,version='2.0.9',code='802000915')
+                prior_signed=prior_dir/'signed.apk'
+                for source, destination in [(apk,signed), (prior_candidate,prior_signed)]:
+                    run('java','-jar',sdk/'lib/apksigner.jar','sign','--ks',signing,'--ks-key-alias','fixture',
+                        '--ks-pass','pass:test-password','--v4-signing-enabled','false','--out',destination,source)
                 destinations = {'apk':'test-APK', 'cipher':'test-cipher','ledger':'test-ledger'}
                 common = dict(version_name=qc.VERSION,version_code=int(qc.CODE),abi='arm64-v8a',package=qc.PACKAGE,
-                              recipient=recipient,final_certificate_sha256=cert)
+                              recipient=recipient,final_certificate_sha256=cert,registration_nonce='3'*32,
+                              genesis=qc.sha(Path(qc.__file__).with_name('upstream-lock.json')),owner_receiver_work='test-work')
                 ticket=dict(common,head=args.head,campaign=owner.CAMPAIGN,repository_id=owner.REPO_ID,
-                            release_id=owner.RELEASE_ID,branch=owner.BRANCH,workflow=owner.WORKFLOW,
+                            release_id=owner.RELEASE_ID,branch=owner.BRANCH,workflow=owner.WORKFLOW,pickup_mode=owner.PICKUP_MODE,
                             destinations=destinations,bare_revision=qc.BARE)
                 def reserved(name, obj):
-                    return dict(name=name,path='/test/'+name,library_file_id=destinations[obj],version_id='0')
-                ledger=dict(common, schema='bare-personal-209-owner-ledger-v1', upstream_commit=qc.BARE,
-                            account_id='personal',production_head=args.head,run=args.run,origin_claim=args.claim,
+                    return dict(name=name,library_file_id=destinations[obj],version=0)
+                ledger=dict(common, schema='bare-personal-210-owner-ledger-v1', upstream_commit=qc.BARE,
+                            account_id='personal',production_head=args.head,run=args.run,attempt=1,claim=args.claim,
+                            activation=dict(mode=owner.PICKUP_MODE),
                             terminal={k:qc.origin(args)[k] for k in ('attempt','ordinal','accepted_parent')},
-                            owner_apk=reserved('Bare-Personal-2.0.9-arm64-v8a.apk','apk'),
+                            owner_apk=reserved('Bare-Personal-2.0.10-arm64-v8a.apk','apk'),
                             owner_ciphertext=reserved(qc.CIPHER,'cipher'))
                 owner_args = dict(ticket=store('ticket.json',ticket),ledger=store('ledger.json',ledger))
                 def listed(reserv, size):
-                    return dict(kind='file',surface='library',path=reserv['path'],library_file_id=reserv['library_file_id'],
+                    return dict(kind='file',surface='library',path='/test/'+reserv['name'],library_file_id=reserv['library_file_id'],
                                 file_id='provider-opaque-version-1',version_id='1',size_bytes=size)
                 def capture(row):
                     return store('listing.json',dict(surface='library',items=[row]))
@@ -368,6 +375,9 @@ class AndroidReplay(unittest.TestCase):
                 publication=dict(file_id=row['file_id'],library_file_id=row['library_file_id'],
                                  version=1,sha256=record['sha'])
                 with patch.object(owner,'DESTINATION_HASH',owner.sha(owner.encode(destinations))), \
+                     patch.object(owner,'OWNER_WORK_SHA',hashlib.sha256(b'test-work').hexdigest()), \
+                     patch.object(qc,'OWNER_DIRECTORY_SHA256',hashlib.sha256(b'/test').hexdigest()), \
+                     patch.object(qc,'PRIOR_SIGNED_APK',qc.sha(prior_signed)), \
                      patch.object(qc.collector.s1_label_resume,'OWNER_CERT_COMMITMENT',hashlib.sha256(cert.encode()).hexdigest()):
                     pz=api_source(d,sealed,owner_args)
                     picked=pickup.take(pz,clock=lambda:pickup.timestamp('2026-12-01T00:02:00Z'))
@@ -384,6 +394,9 @@ class AndroidReplay(unittest.TestCase):
                     args2.listing=capture(dict(row,is_shared=True))
                     with self.assertRaisesRegex(ValueError,'shared'):
                         qc.check_private_cipher(args2)
+                    args2.listing=capture(dict(row,path='/different/'+qc.CIPHER))
+                    with self.assertRaisesRegex(ValueError,'Wrong directory'):
+                        qc.check_private_cipher(args2)
                     pairargs=context(original=clear/'ChromePublic.apk',signed=signed,receipt=clear/'clear-receipt.json',
                                      sdk=sdk,**owner_args)
                     pair=qc.check_pair(pairargs)
@@ -394,14 +407,21 @@ class AndroidReplay(unittest.TestCase):
                     pub=dict(file_id=row['file_id'],library_file_id=row['library_file_id'],
                              version=1,signed_sha256=qc.sha(signed),certificate_sha256=cert)
                     pubargs=context(listing=capture(row),publication=store('published.json',pub),sdk=sdk,
-                                    pair=store('pair.json',pair),apk=signed,**owner_args)
-                    self.assertEqual(qc.check_published(pubargs)['signed_sha256'],pair['signed_sha256'])
+                                    pair=store('pair.json',pair),apk=signed,prior_apk=prior_signed,**owner_args)
+                    published=qc.check_published(pubargs)
+                    self.assertEqual(published['signed_sha256'],pair['signed_sha256'])
+                    self.assertEqual(published['update_from']['signed_sha256'],qc.sha(prior_signed))
+                    with self.assertRaisesRegex(ValueError,'Different previously delivered'):
+                        qc.check_published(argparse.Namespace(**dict(vars(pubargs),prior_apk=signed)))
                     for k,v in [('version',0),('signed_sha256','c'*64),('file_id','foreign')]:
                         pubargs.publication=store('bad-pub.json',dict(pub,**{k:v}))
                         with self.subTest(k=k), self.assertRaises(ValueError):
                             qc.check_published(pubargs)
                     with self.assertRaisesRegex(ValueError,'Wrong independent ticket'):
                         qc.route(dict(ticket,destinations=dict(destinations,apk='different')),ledger,qc.origin(context()))
+                    for key,value in [('claim',None),('attempt',2),('genesis','c'*64),('registration_nonce','b'*32)]:
+                        with self.subTest(key=key), self.assertRaises(ValueError):
+                            qc.route(ticket,dict(ledger,**{key:value}),qc.origin(context()))
                 with (sealed/qc.CIPHER).open('r+b') as bad:
                     bad.seek(-1,2); value=bad.read(1); bad.seek(-1,2); bad.write(bytes([value[0]^1]))
                 with self.assertRaisesRegex(ValueError,'Ciphertext bytes differ'):

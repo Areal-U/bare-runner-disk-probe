@@ -14,7 +14,7 @@ import checkpoint_packets as packets
 import packet_space
 
 
-MANIFEST_SCHEMA = "bare-personal-209-private-packet-v1"
+MANIFEST_SCHEMA = "bare-personal-210-private-packet-v1"
 STATE_FIELDS = ("id", "key", "ref", "version", "size_in_bytes")
 
 

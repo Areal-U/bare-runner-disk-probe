@@ -80,7 +80,7 @@ def get_before(deadline):
 def key(index, kind='packet'):
     ctx = normal.context()
     claim = b.env_int('R28_COLLECTION_CLAIM')
-    REQUIRE(normal.R209, 'Not the 2.0.9 production generation')
+    REQUIRE(normal.R209, 'Not the 2.0.10 production generation')
     return generation_key(ctx,claim,index,kind)
 
 
@@ -88,7 +88,7 @@ def generation_key(ctx,claim,index,kind='packet'):
     REQUIRE(type(claim) is int and claim>0 and type(index) is int and 0 <= index < MAX_COUNT and kind in PATHS,
             'Unknown packet slot, index or kind')
     generation = sha(data(dict(ctx, claim=claim)))
-    return f'r209-{ctx["run"]}-a1-s{ctx["ordinal"]:02}-c{claim}-{generation}-{kind}-{index:02}'
+    return f'r210-{ctx["run"]}-a1-s{ctx["ordinal"]:02}-c{claim}-{generation}-{kind}-{index:02}'
 
 
 def folder(kind):
@@ -453,7 +453,7 @@ def read_piece(index,cert=None):
     verify(directory,'piece',cert or normal.ROOT/'incoming/public.pem')
     piece = read_json(directory/'piece.json',64*1024)
     REQUIRE(set(piece)=={'schema','claim','index','count','offset','bytes','sha256','outcome','meter_barrier'} and
-            piece['schema']=='r209-checkpoint-piece-v1' and type(piece['claim']) is int and
+            piece['schema']=='r210-checkpoint-piece-v1' and type(piece['claim']) is int and
             piece['claim']==b.env_int('R28_COLLECTION_CLAIM') and type(piece['meter_barrier']) is bool and
             all(type(piece[k]) is int for k in ('index','count','offset','bytes')) and
             piece['index']==index and data(piece)==(directory/'piece.json').read_bytes(),
@@ -476,7 +476,7 @@ def receipt_record(piece,row,stage):
             'Private stage receipt does not bind the selected packet')
     REQUIRE(row['key']==key(piece['index']) and row['ref']==os.environ['GITHUB_REF'] and
             row['version']==version('packet'),'Unbound packet source')
-    return {'schema':'r209-checkpoint-receipt-v1','claim':piece['claim'],'index':piece['index'],
+    return {'schema':'r210-checkpoint-receipt-v1','claim':piece['claim'],'index':piece['index'],
             'piece_sha':sha(data(piece)),'source':service_row(row),'private_stage':stage}
 
 

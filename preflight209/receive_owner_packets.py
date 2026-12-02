@@ -69,21 +69,14 @@ def original(args, ctx, rows, run):
     start, end = owner.instant(run['created_at']), owner.instant(run['updated_at'])
     cr = uploaded(rows, name, 16384, args.inputs, start=start, end=end, uploader=BOT)
     claim = document(cr, 16384)
-    resume = owner.cold.parse_selector(json.dumps(claim['resume'])) if 'resume' in claim else None
-    suffix = '-after-' + str(resume['origin_run']) if resume else ''
-    expected_name = owner.CAMPAIGN + suffix + '-claim.json'
-    replacement = owner.failed_restore.case(resume, ctx['producer_sha'])
-    if replacement:
-        expected_name = replacement.NAME
-        qc.require(claim.get('failed_restore_origin') == replacement.PROOF
-                   and claim.get('prior_claim_asset_id') == replacement.parent.CLAIM,
-                   'Replacement claim must preserve the original checkpoint and failed restore')
-    qc.require(type(claim.get('schema')) is int and claim['schema'] == 1 and name == expected_name and cr[0]['id'] == args.claim and
-               owner.pick(claim, ('campaign','repository_id','release_id','branch','workflow','head','genesis',
-                                  'producer_attempt','origin_run','recipient','destination_commitment')) ==
-               dict(campaign=owner.CAMPAIGN, repository_id=owner.REPO_ID, release_id=owner.RELEASE_ID, branch=owner.BRANCH,
-                    workflow=owner.WORKFLOW, head=ctx['producer_sha'], genesis=genesis, producer_attempt=1,
-                    origin_run=ctx['run'], recipient=owner.RECIPIENT, destination_commitment=owner.DESTINATION_HASH),
+    fixed = dict(schema=1, campaign=owner.CAMPAIGN, repository_id=owner.REPO_ID, release_id=owner.RELEASE_ID,
+                 branch=owner.BRANCH, workflow=owner.WORKFLOW, head=ctx['producer_sha'], genesis=genesis,
+                 producer_attempt=1, origin_run=ctx['run'], recipient=owner.RECIPIENT,
+                 destination_commitment=owner.DESTINATION_HASH)
+    references = {'ticket_asset_id', 'ticket_sha', 'collector_ack_asset_id', 'collector_ack_sha',
+                  'registration_nonce'}
+    qc.require(name == owner.CLAIM and cr[0]['id'] == args.claim and set(claim) == fixed.keys() | references and
+               all(type(claim[k]) is type(v) and claim[k] == v for k, v in fixed.items()),
                'Claim does not bind this physical run, head and owner')
     account = owner.OWNER['login'], owner.OWNER['id']
     def receipt(name, prefix):
@@ -92,12 +85,12 @@ def original(args, ctx, rows, run):
         qc.require((ref['id'], ref['sha256']) == (claim[prefix+'_asset_id'], claim[prefix+'_sha']),
                    'Receipt differs from immutable original claim')
         return document((ref, path), 16384)
-    ticket = receipt(f'{owner.CAMPAIGN}-{ctx["producer_sha"]}{suffix}-ticket.json', 'ticket')
+    ticket = receipt(f'{owner.CAMPAIGN}-{ctx["producer_sha"]}-ticket.json', 'ticket')
     ack = receipt(f'{owner.CAMPAIGN}-ack-{ticket["registration_nonce"]}.json', 'collector_ack')
-    owner.validate_route(ticket, ack, head=ctx['producer_sha'], genesis=genesis, created=start, now=start, resume=resume)
+    owner.validate_route(ticket, ack, head=ctx['producer_sha'], genesis=genesis, created=start, now=start, resume=None)
     qc.require(ticket['collector_ack_asset_id'] in ('lookup', claim['collector_ack_asset_id']) and
                ticket['collector_ack_sha'] == claim['collector_ack_sha'] and
-               ticket['collector_registration_id'] == claim['collector_registration_id'], 'Different finite receiver')
+               ticket['registration_nonce'] == claim['registration_nonce'], 'Different owner registration or ACK')
     qc.require(qc.hash_string(args.parent_identity, 64) and
                ((ctx['ordinal'] == 1 and args.parent == args.parent_identity == genesis) or
                 (ctx['ordinal'] > 1 and genesis not in (args.parent, args.parent_identity))),
@@ -107,8 +100,8 @@ def original(args, ctx, rows, run):
 def take(args):
     import checkpoint_packets as packets
     ctx = qc.origin(args)
-    qc.require(not os.environ.get('GITHUB_ACTIONS') and os.environ.get('BARE_GENERATION') == '2.0.9',
-               'Owner checkpoint decryption requires the independent 2.0.9 collection environment')
+    qc.require(not os.environ.get('GITHUB_ACTIONS') and os.environ.get('BARE_GENERATION') == '2.0.10',
+               'Owner checkpoint decryption requires the independent 2.0.10 collection environment')
     rid, slot, head = ctx['run'], ctx['ordinal'], ctx['producer_sha']
     d = args.inputs
     run = load_json(d/'run.json', 256*1024)
@@ -125,7 +118,7 @@ def take(args):
                'Different owner or original private Draft')
     rows = full_assets(load_json(d/'assets.json', 16*1024**2), release)
     original(args, ctx, rows, run)
-    stem = f'r209-{rid}-a1-s{slot:02}-'
+    stem = f'r210-{rid}-a1-s{slot:02}-'
     canonical = stem + 'manifest.json'
     qc.require(not any(r['name'] in (canonical, canonical+'-retry1') and r['state'] == 'uploaded' for r in rows),
                'A canonical publication already exists; reconcile that immutable manifest')
@@ -138,7 +131,7 @@ def take(args):
     qc.require(root[1].read_bytes() == json.dumps(outcome, sort_keys=True).encode('ascii'),
                'Outcome bytes differ from the original packet source form')
     total = outcome['sealed_bytes']
-    expected_context = dict(schema='bare-personal-209-checkpoint-v1', key=f'bare-personal-209-{rid}-1-checkpoint-s{slot}',
+    expected_context = dict(schema='bare-personal-210-checkpoint-v1', key=f'bare-personal-210-{rid}-1-checkpoint-s{slot}',
                             run=rid, attempt=1, ordinal=slot, producer_sha=head, parent_sha=args.parent,
                             parent_identity=args.parent_identity, status='candidate')
     qc.require(all(type(outcome.get(k)) is type(v) and outcome[k] == v for k,v in expected_context.items()) and
@@ -168,12 +161,12 @@ def take(args):
                 piece, cache = sidecar['piece'], sidecar['cache']
                 offset = i * packets.PACKET_BYTES
                 size = min(total-offset, packets.PACKET_BYTES)
-                qc.require(sidecar['schema'] == 'bare-personal-209-private-packet-v1' and
+                qc.require(sidecar['schema'] == 'bare-personal-210-private-packet-v1' and
                            sidecar['release'] == owner.RELEASE_ID and sidecar['stage'] == ref and
                            set(sidecar) == {'schema','release','piece','cache','stage'} and
                            set(piece) == {'schema','claim','index','count','offset','bytes','sha256','outcome','meter_barrier'} and
                            all(type(piece[k]) is int for k in ('claim','index','count','offset','bytes')) and
-                           piece['schema'] == 'r209-checkpoint-piece-v1' and piece['outcome'] == outcome and
+                           piece['schema'] == 'r210-checkpoint-piece-v1' and piece['outcome'] == outcome and
                            (piece['index'], piece['claim'], piece['count'], piece['offset'], piece['bytes'], piece['sha256']) ==
                            (i, args.claim, count, offset, size, ref['sha256']) and ref['bytes'] == size and
                            type(piece['meter_barrier']) is bool and type(cache['id']) is int and cache['id'] > 0 and
@@ -197,7 +190,7 @@ def take(args):
 
 if __name__ == '__main__':
     os.umask(0o077)
-    os.environ['BARE_GENERATION'] = '2.0.9'
+    os.environ['BARE_GENERATION'] = '2.0.10'
     p = argparse.ArgumentParser(description=__doc__)
     for field in ('inputs','age-identity','out'):
         p.add_argument('--'+field, type=Path, required=True)

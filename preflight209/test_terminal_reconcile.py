@@ -33,22 +33,23 @@ class TerminalReconcile(unittest.TestCase):
         (self.d/CIPHER).write_bytes(b'age-encryption.org/v1\nsealed-test-data')
         self.cipher = terminal.digest(self.d/CIPHER)
         self.ctx = src.normal.context()
-        seal = dict(schema='bare-personal-209-apk-seal-v1', run=17, attempt=1, ordinal=1, producer_sha=self.ctx['producer_sha'],
+        seal = dict(schema='bare-personal-210-apk-seal-v1', run=17, attempt=1, ordinal=1, producer_sha=self.ctx['producer_sha'],
                     claim=97, accepted_parent=self.ctx['parent_sha'], recipient=terminal.owner.RECIPIENT,
                     bytes=(self.d/CIPHER).stat().st_size, sha=self.cipher)
         (self.d/'seal.json').write_bytes(terminal.owner.encode(seal))
-        self.enterContext(patch.dict(os.environ, GH_TOKEN='fixture', R28_OWNER_RECIPIENT=terminal.owner.RECIPIENT))
+        self.enterContext(patch.dict(os.environ, GH_TOKEN='fixture', R28_OWNER_RECIPIENT=terminal.owner.RECIPIENT,
+                                     GITHUB_ACTOR=terminal.owner.OWNER['login'], GITHUB_WORKFLOW_REF=src.normal.WORKFLOW))
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, 'w') as output:
             for path in self.d.iterdir():
                 output.write(path,path.name)
         self.zip = stream.getvalue()
-        self.name = 'bare-personal-209-owner-17-a1-s1'
+        self.name = 'bare-personal-210-owner-17-a1-s1'
         origin = dict(id=17, head_sha=self.ctx['producer_sha'], head_branch=terminal.owner.BRANCH,
                       repository_id=terminal.owner.REPO_ID, head_repository_id=terminal.owner.REPO_ID)
         self.row = dict(id=345,name=self.name,size_in_bytes=len(self.zip),expired=False,
                         digest='sha256:'+hashlib.sha256(self.zip).hexdigest(),expires_at='2099-01-01T00:00:00Z',workflow_run=origin)
-        self.key = 'bare-personal-209-terminal-17-1-s1-'+self.cipher
+        self.key = 'bare-personal-210-terminal-17-1-s1-'+self.cipher
         self.clock = 0
         self.calls = []
         self.present = False
@@ -83,6 +84,12 @@ class TerminalReconcile(unittest.TestCase):
 
     def final(self, first, retry):
         return self.invoke('resolve-final', R209_FIRST_UPLOAD=first, R209_RETRY_UPLOAD=retry)
+
+    def test_old_or_repeated_attempt_rejected_before_reading_service(self):
+        for change in [dict(BARE_GENERATION='2.0.9'), dict(GITHUB_RUN_ATTEMPT='2'), dict(R209_RELAY_TRIAL='true')]:
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Foreign terminal workflow'):
+                self.invoke('resolve', **change)
+        self.assertEqual(self.calls, [])
 
     def peer_and_cert(self, artifact, cache, *, private):
         step = self.steps['peer_stop']

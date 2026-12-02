@@ -1,73 +1,118 @@
-"""Exercise the real lease gate for both retained parents and subsequent intervals."""
+"""Verify scopes for cold production, same-run later slots and the unclaimed inputs trial."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-with patch.dict(os.environ, RUNNER_TEMP=tempfile.gettempdir(), BARE_GENERATION='2.0.9'):
+with patch.dict(os.environ, RUNNER_TEMP=tempfile.gettempdir()):
     import apt_input_lease as lease
-    import s1_209_parent as s1
-    import s2_209_parent as s2
-    import s6_209_parent as s6
 
 
-class CheckpointLeaseScope(unittest.TestCase):
+class InputLeaseScope(unittest.TestCase):
     def setUp(self):
-        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.event_path = self.directory / 'event.json'
-        self.head = subprocess.check_output(['git','-C',str(s1.ROOT),'rev-parse','HEAD'], text=True).strip()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.event = self.root / 'event.json'
+        self.head = subprocess.check_output(['git','-C',str(lease.HERE),'rev-parse','HEAD'],text=True).strip()
+        self.genesis = hashlib.sha256((lease.HERE/'upstream-lock.json').read_bytes()).hexdigest()
 
-    def select(self, parent, mode='build-apk'):
+    def select(self, mode='build-apk', **inputs):
         ref = lease.REFS[mode]
-        event = dict(inputs=dict(mode=mode,resume=json.dumps(parent.SELECTOR)),
-                     repository=dict(id=1450926240),sender=dict(id=292261483,login='Areal-U'))
-        self.event_path.write_text(json.dumps(event))
-        return dict(GITHUB_EVENT_PATH=str(self.event_path),GITHUB_REPOSITORY=lease.b.REPO,
-                    GITHUB_ACTOR='Areal-U',GITHUB_REF=ref,
-                    GITHUB_WORKFLOW_REF=f'{lease.b.REPO}/.github/workflows/bare-checkpoint-transfer.yml@{ref}',
-                    BARE_GENERATION='2.0.9',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
-                    GITHUB_RUN_ID='123456789',GITHUB_SHA=self.head,R28_HEAD_SHA=self.head,R209_GENESIS=parent.GENESIS,
-                    R28_SLOT=str(parent.ORDINAL+1),R28_PARENT_RUN=str(parent.RUN),
-                    R28_PARENT_MANIFEST=str(parent.MANIFEST),R28_PARENT_MANIFEST_SHA=parent.MANIFEST_SHA,
-                    R28_PARENT_SHA=parent.SHA,R28_PARENT_IDENTITY=parent.IDENTITY)
+        self.event.write_text(json.dumps(dict(inputs=dict(mode=mode,**inputs),
+            repository=dict(id=1450926240,full_name=lease.b.REPO),sender=dict(id=292261483,login='Areal-U'))))
+        return dict(GITHUB_EVENT_PATH=str(self.event),GITHUB_REPOSITORY=lease.b.REPO,
+            GITHUB_ACTOR='Areal-U',GITHUB_REF=ref,
+            GITHUB_WORKFLOW_REF=f'{lease.b.REPO}/.github/workflows/bare-checkpoint-transfer.yml@{ref}',
+            BARE_GENERATION='2.0.10',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
+            GITHUB_RUN_ID='123456789',GITHUB_SHA=self.head,R28_HEAD_SHA=self.head,R209_GENESIS=self.genesis,
+            R28_SLOT='1',R28_PARENT_RUN='',R28_PARENT_MANIFEST='',R28_PARENT_MANIFEST_SHA='',
+            R28_PARENT_SHA=self.genesis,R28_PARENT_IDENTITY=self.genesis)
 
-    def test_exact_both_modes_without_mocking_checkout(self):
-        for parent in (s1,s2,s6):
-            for mode in ('build-apk','verify-checkpoint'):
-                with self.subTest(parent=parent.RUN,mode=mode):
-                    actual = lease.scope(mode,self.select(parent,mode))
-                    self.assertEqual((actual['ordinal'],actual['parent_manifest'],actual['parent_sha']),
-                                     (parent.ORDINAL+1,parent.MANIFEST,parent.SHA))
+    def test_cold(self):
+        env = self.select()
+        self.assertEqual(lease.scope('build-apk',env)['parent_sha'],self.genesis)
+        for key,value in dict(R28_PARENT_RUN='46480377137', R28_SLOT='2', R28_PARENT_MANIFEST='816113320',
+                              R28_PARENT_MANIFEST_SHA='1'*64, R28_PARENT_SHA='1'*64, R28_PARENT_IDENTITY='2'*64,
+                              GITHUB_RUN_ATTEMPT='2', BARE_GENERATION='2.0.9', GITHUB_SHA='1'*40,
+                              R28_HEAD_SHA='2'*40, GITHUB_ACTOR='other', GITHUB_REF='refs/heads/main',
+                              R209_GENESIS='0'*64).items():
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                lease.scope('build-apk',{**env,key:value})
+        with self.assertRaises(ValueError):
+            lease.scope('build-apk',self.select(resume='{"origin_run":46480377137}'))
 
-    def test_reject_replaced_parent_and_execution(self):
-        env = self.select(s2)
-        for key,value in dict(R28_PARENT_RUN=str(s1.RUN),R28_SLOT='2',R28_PARENT_MANIFEST=str(s1.MANIFEST),
-                              R28_PARENT_MANIFEST_SHA='0'*64,R28_PARENT_SHA=s1.SHA,R28_PARENT_IDENTITY=s1.IDENTITY,
-                              GITHUB_RUN_ATTEMPT='2',GITHUB_SHA='0'*40,R28_HEAD_SHA='0'*40,
-                              GITHUB_ACTOR='other',GITHUB_REF='refs/heads/main',R209_GENESIS='0'*64).items():
+    def test_later_slot(self):
+        env=self.select()
+        env.update(R28_SLOT='2', R28_PARENT_MANIFEST='1234', R28_PARENT_MANIFEST_SHA='1'*64,
+                   R28_PARENT_SHA='2'*64, R28_PARENT_IDENTITY='3'*64)
+        self.assertEqual(lease.scope('build-apk',env)['parent_manifest'],1234)
+        for key,value in dict(R28_SLOT='100',R28_PARENT_MANIFEST='0',R28_PARENT_MANIFEST_SHA='',
+                              R28_PARENT_SHA=self.genesis,R28_PARENT_IDENTITY='',R28_PARENT_RUN='46480377137').items():
             with self.subTest(key=key),self.assertRaises(ValueError):
                 lease.scope('build-apk',{**env,key:value})
 
-    def test_reject_selector_changes_even_for_same_origin(self):
-        for key,value in dict(ordinal=1,manifest_id=1,manifest_sha='0'*64,origin_run=12).items():
-            env = self.select(s2)
-            event=json.loads(self.event_path.read_bytes())
-            event['inputs']['resume']=json.dumps({**s2.SELECTOR,key:value})
-            self.event_path.write_text(json.dumps(event))
-            with self.subTest(key=key),self.assertRaises(ValueError):lease.scope('build-apk',env)
+    def test_trial(self):
+        env=self.select('verify-inputs')
+        self.assertEqual(lease.scope('verify-inputs',env)['genesis'],self.genesis)
+        with self.assertRaises(ValueError):
+            lease.scope('verify-inputs',{**env,'GITHUB_REF':lease.REFS['build-apk']})
+        for key in ('resume','ticket_id','ticket_sha','owner_alias_sha'):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                lease.scope('verify-inputs',self.select('verify-inputs',**{key:'obsolete'}))
 
-    def test_same_run_followup_and_no_trial_or_cross_run_followup(self):
-        env=self.select(s2)
-        env.update(R28_SLOT='4',R28_PARENT_RUN='',R28_PARENT_MANIFEST='123456',R28_PARENT_MANIFEST_SHA='1'*64,
-                   R28_PARENT_SHA='2'*64,R28_PARENT_IDENTITY='3'*64)
-        self.assertEqual(lease.scope('build-apk',env)['ordinal'],4)
-        with self.assertRaises(ValueError):lease.scope('build-apk',{**env,'R28_PARENT_RUN':str(s2.RUN)})
-        trial=self.select(s2,'verify-checkpoint')
-        trial.update({k:v for k,v in env.items() if k.startswith('R28_PARENT') or k=='R28_SLOT'})
-        with self.assertRaises(ValueError):lease.scope('verify-checkpoint',trial)
+    def test_two_runners_keep_the_decryption_key_with_the_reader(self):
+        sys.path.insert(0,str(lease.HERE.parent/'preflight28/transport'))
+        sys.path.insert(0,str(lease.HERE.parent/'preflight28/limits'))
+        reader=self.root/'reader'
+        writer=self.root/'writer'
+        public='bare-ubuntu-lease-test'
+        reader.mkdir()
+        (writer/public).mkdir(parents=True)
+        env=self.select('verify-inputs')
+        rows=[{'fixture': 'finite URL'}]
+        receive=Mock()
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(lease.b,'ROOT',None))
+            stack.enter_context(patch.dict(sys.modules,transfer=Mock()))
+            stack.enter_context(patch('guard.active_job',return_value=(91,100)))
+            stack.enter_context(patch('prepare.stage_tools'))
+            stack.enter_context(patch.object(lease,'issue',return_value=rows))
+            stack.enter_context(patch.object(lease,'receive',receive))
+            with patch.dict(os.environ,{**env,'RUNNER_TEMP':str(reader),'GITHUB_JOB':'verify-inputs'}):
+                lease.trial('trial-key')
+            for name in ('public.pem','holder.json'):
+                shutil.copyfile(reader/public/name,writer/public/name)
+            with patch.dict(os.environ,{**env,'RUNNER_TEMP':str(writer),'GITHUB_JOB':'issue-inputs'}):
+                with patch('guard.active_job',return_value=(999,100)),self.assertRaises(ValueError):
+                    lease.trial('trial-issue')
+                lease.trial('trial-issue')
+            self.assertFalse((writer/public/'key.pem').exists())
+            self.assertFalse((writer/public/'input.json').exists())
+            shutil.copyfile(writer/public/'input.cms', reader/public/'input.cms')
+            with patch.dict(os.environ,{**env,'RUNNER_TEMP':str(reader),'GITHUB_JOB':'verify-inputs','JOB_READ_TOKEN':''}):
+                lease.trial('trial-receive')
+            self.assertEqual(receive.call_args.args[:2], (rows,reader))
+            self.assertFalse((reader/public/'input.json').exists())
+
+    def test_expired_lease_or_mismatched_asset(self):
+        import time
+        now=int(time.time())
+        rows=[dict(release=rid,asset=aid,size=spec.SIZE,sha256=spec.SHA,url='invalid')
+              for spec,_,rid,aid,_,_ in lease.INPUTS]
+        with patch.dict(os.environ, GH_TOKEN='',GITHUB_TOKEN=''):
+            for expired in (now-1, now+1201):
+                with self.assertRaisesRegex(ValueError, 'expired'):
+                    lease.receive(rows,self.root,expired)
+            rows[0]['asset']+=1
+            with self.assertRaisesRegex(ValueError, 'Foreign'):
+                lease.receive(rows,self.root,now+600)
 
 
-if __name__ == '__main__':unittest.main()
+if __name__ == '__main__':
+    unittest.main()

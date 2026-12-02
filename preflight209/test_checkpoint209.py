@@ -141,16 +141,16 @@ class ServiceOrigin(unittest.TestCase):
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'preflight28/bridge'))
         import owner_recovery as recovery
         parent, head, claim, run, asset = 'a'*64, 'b'*40, 2, 10, 109
-        with patch.dict(os.environ,BARE_GENERATION='2.0.9'):
+        with patch.dict(os.environ,BARE_GENERATION='2.0.10'):
             for slot in [13,99]:
                 row = dict(artifact_id=asset,run=run,ordinal=slot,producer_sha=head,parent_sha=parent,
-                           claim_id=claim,name=f'r209-{run}-a1-s{slot:02}-outcome',zip_sha256='c'*64)
+                           claim_id=claim,name=f'r210-{run}-a1-s{slot:02}-outcome',zip_sha256='c'*64)
                 recovery.check_saved_origin(row,asset,run,slot,head,parent,claim)
                 with self.assertRaises(ValueError):
                     recovery.check_saved_origin(row,asset,run+1,slot,head,parent,claim)
                 with self.assertRaises(ValueError):
                     recovery.check_saved_origin(row,asset,run,slot+1,head,parent,claim)
-            row.update(ordinal=100, name=f'r209-{run}-a1-s100-outcome')
+            row.update(ordinal=100, name=f'r210-{run}-a1-s100-outcome')
             with self.assertRaises(ValueError):
                 recovery.check_saved_origin(row,asset,run,100,head,parent,claim)
 

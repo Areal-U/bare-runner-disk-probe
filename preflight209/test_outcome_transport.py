@@ -32,22 +32,27 @@ class OutcomeTransport(unittest.TestCase):
         self.normal.mkdir()
         self.outputs = self.tmp / 'outputs'
         genesis = bridge.digest(Path(__file__).with_name('upstream-lock.json'))
-        self.env = dict(BARE_GENERATION='2.0.9', GITHUB_REF='refs/heads/bare-coexist-v2.0.9',
+        self.env = dict(BARE_GENERATION='2.0.10', GITHUB_REF='refs/heads/bare-coexist-v2.0.10',
                         GITHUB_REPOSITORY=bridge.REPO, GITHUB_RUN_ID='17', GITHUB_RUN_ATTEMPT='1',
                         GITHUB_JOB='compile-probe', GITHUB_EVENT_NAME='workflow_dispatch',
                         GITHUB_SHA='b'*40, R28_HEAD_SHA='b'*40, R28_SLOT='1', R209_GENESIS=genesis,
                         R28_PARENT_SHA=genesis, R28_PARENT_IDENTITY=genesis, R28_COLLECTION_CLAIM='97',
                         RUNNER_TEMP=str(self.tmp), GITHUB_OUTPUT=str(self.outputs), INPUT_OVERWRITE='false')
+        event_file = self.tmp / 'event.json'
+        event_file.write_text(json.dumps(dict(repository=dict(id=1450926240, full_name=bridge.REPO),
+            sender=dict(id=292261483, login='Areal-U'), inputs=dict(mode='build-apk'))))
+        self.env.update(GITHUB_ACTOR='Areal-U', GITHUB_EVENT_PATH=str(event_file), R209_APT_SCOPED='true',
+                        GITHUB_WORKFLOW_REF=bridge.REPO+'/.github/workflows/bare-checkpoint-transfer.yml@'+self.env['GITHUB_REF'])
         self.env.update({'INPUT_RETENTION-DAYS':'1', 'INPUT_IF-NO-FILES-FOUND':'error',
                          'INPUT_COMPRESSION-LEVEL':'0'})
         self.enterContext(patch.dict(os.environ, self.env))
         self.enterContext(patch.object(normal, 'R209', True))
-        self.enterContext(patch.object(normal, 'SCHEMA', 'bare-personal-209-checkpoint-v1'))
+        self.enterContext(patch.object(normal, 'SCHEMA', 'bare-personal-210-checkpoint-v1'))
         self.enterContext(patch.object(normal, 'ROOT', self.normal))
         self.enterContext(patch.object(bridge, 'ROOT', self.normal))
         self.command('names')
         self.name = dict(line.split('=',1) for line in self.outputs.read_text().splitlines())['outcome_name']
-        self.assertEqual(self.name, 'r209-17-a1-s01-outcome')
+        self.assertEqual(self.name, 'r210-17-a1-s01-outcome')
 
     def command(self, *args):
         subprocess.run([sys.executable, BRIDGE / 'normal.py', *args], check=True, capture_output=True)
@@ -87,9 +92,9 @@ class OutcomeTransport(unittest.TestCase):
         self.command('stop', '--reason', 'failed')
         self.assertTrue(self.accepted())
         for changes in [
-            {'INPUT_NAME':self.name.replace('r209-', 'r28-')},
+            {'INPUT_NAME':self.name.replace('r210-', 'r28-')},
             {'GITHUB_SHA':'0'*40}, {'R28_PARENT_IDENTITY':'0'*64},
-            {'BARE_GENERATION':''}, {'BARE_GENERATION':'2.0.8'},
+            {'BARE_GENERATION':''}, {'BARE_GENERATION':'2.0.9'},
             {'GITHUB_REF':'refs/heads/bare-coexist-v2.0.4'},
         ]:
             with self.subTest(changes=changes):
@@ -166,7 +171,7 @@ class OutcomeTransport(unittest.TestCase):
                 z.write(self.normal/name,name)
         with patch.object(normal,'ROOT',sender), patch.object(bridge,'ROOT',sender):
             normal.publish()
-        self.assertTrue(any(a['name'] == 'r209-17-a1-s01-manifest.json' for a in draft.assets))
+        self.assertTrue(any(a['name'] == 'r210-17-a1-s01-manifest.json' for a in draft.assets))
         self.assertIn('private_readback_verified=true',self.outputs.read_text().splitlines())
         service = dict(name=self.name,id=77,expired=False,expires_at='2099-01-01T00:00:00Z',
                        size_in_bytes=envelope.stat().st_size, digest='sha256:'+bridge.digest(envelope),
@@ -183,13 +188,7 @@ class OutcomeTransport(unittest.TestCase):
 
 
     @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'), 'requires age and age-keygen')
-    def test_guarded_trial_manifest_parts_and_ordinary_successor(self):
-        ref = self.env['GITHUB_REF']
-        event_file = self.tmp/'event.json'
-        event_file.write_text(json.dumps(dict(repository=dict(id=1450926240),sender=dict(id=292261483),
-             inputs=dict(checkpoint_trial='true', expected_head=self.env['GITHUB_SHA']))))
-        self.enterContext(patch.dict(os.environ,R209_RELAY_TRIAL='true',GITHUB_EVENT_PATH=str(event_file),
-                          GITHUB_WORKFLOW_REF=bridge.REPO+'/.github/workflows/bare-disk-probe.yml@'+ref))
+    def test_same_run_manifest_and_ordinary_successor(self):
         archive, writer, _, draft = self.make_candidate()
         (writer/'incoming').mkdir()
         shutil.copyfile(self.normal/'input.json',writer/'input.json')
@@ -199,18 +198,13 @@ class OutcomeTransport(unittest.TestCase):
             normal.publish()
         fields = dict(row.split('=',1) for row in self.outputs.read_text().splitlines())
         mid, digest = int(fields['checkpoint_manifest_id']), fields['checkpoint_manifest_sha']
-        prefix = 'trial-r209-17-a1-s01'
+        prefix = 'r210-17-a1-s01'
         manifest = normal.get_manifest(mid,digest,1)
         self.assertEqual([p['name'] for p in manifest['parts']],[prefix+'-p00'])
         row, = [asset for asset in draft.assets if asset['id']==mid]
         self.assertEqual(row['name'],prefix+'-manifest.json')
-        with patch.dict(os.environ,R209_RELAY_TRIAL='false'):
-            with self.assertRaisesRegex(ValueError, 'Unrecognized private manifest'):
-                normal.get_manifest(mid,digest,1)
-            # Even a renamed manifest cannot authorize its diagnostic parts.
-            with patch.dict(row,name=row['name'].removeprefix('trial-')):
-                with self.assertRaisesRegex(ValueError,'Unbound checkpoint part'):
-                    normal.get_manifest(mid,digest,1)
+        with patch.dict(os.environ, R209_RELAY_TRIAL='true'), self.assertRaises(ValueError):
+            normal.get_manifest(mid, digest, 1)
         self.enterContext(patch.dict(os.environ,R28_SLOT='2',R28_PARENT_SHA=manifest['sha256'],
                           R28_PARENT_IDENTITY=manifest['identity'],R28_PARENT_MANIFEST=str(mid),
                           R28_PARENT_MANIFEST_SHA=digest))
@@ -222,7 +216,10 @@ class OutcomeTransport(unittest.TestCase):
                 (target/'incoming').mkdir()
         for name in ('holder.json','public.pem'):
             shutil.copyfile(worker2/name,writer2/'incoming'/name)
-        with patch.object(normal,'ROOT',writer2),patch.object(bridge,'ROOT',writer2):
+        # apt_input_lease has its own provider/scope tests. Supply its already-verified
+        # receipt while exercising this storage service's complete checkpoint path.
+        with patch.object(normal,'ROOT',writer2), patch.object(bridge,'ROOT',writer2), \
+             patch('apt_input_lease.scope'), patch('apt_input_lease.issue', return_value=[]):
             normal.issue()
         shutil.copyfile(writer2/'input.cms',worker2/'incoming/input.cms')
 

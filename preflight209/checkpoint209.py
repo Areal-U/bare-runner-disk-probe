@@ -1,4 +1,4 @@
-"""Private, content-addressed Bare Personal 2.0.9 checkpoints."""
+"""Private, content-addressed Bare Personal 2.0.10 checkpoints."""
 import hashlib
 import json
 import os
@@ -17,7 +17,7 @@ MAX_ENTRIES = 525_000
 PROOF = 'out/Bare/.r209/proof.json'
 INPUTS = 'out/Bare/.r209/inputs.gz'
 PLAN = 'out/Bare/.r209/frontier.json'
-SCHEMA = 'bare-personal-209-checkpoint-v1'
+SCHEMA = 'bare-personal-210-checkpoint-v1'
 
 
 def require(condition, message):

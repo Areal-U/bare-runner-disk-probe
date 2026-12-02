@@ -214,7 +214,7 @@ class Receive(unittest.TestCase):
         issued = []
         for i, offset in enumerate(range(0,len(sealed),packet.PACKET_BYTES)):
             payload=sealed[offset:offset+packet.PACKET_BYTES]
-            record=dict(schema="r209-checkpoint-piece-v1",claim=97,index=i,count=2,offset=offset,bytes=len(payload),
+            record=dict(schema="r210-checkpoint-piece-v1",claim=97,index=i,count=2,offset=offset,bytes=len(payload),
                         sha256=sha(payload),outcome=outcome,meter_barrier=i==1)
             packet.reset("packet")
             folder=packet.folder("packet")
@@ -239,7 +239,7 @@ class Receive(unittest.TestCase):
 
 class ExactDelete(unittest.TestCase):
     def test_replacement_before_delete_is_never_touched(self):
-        ref="refs/heads/bare-coexist-v2.0.9"
+        ref="refs/heads/bare-coexist-v2.0.10"
         row=dict(id=111,key="fixture-packet-0",ref=ref,version="a"*64,size_in_bytes=1)
         from unittest.mock import Mock
         api=Mock()

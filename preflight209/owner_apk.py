@@ -1,4 +1,4 @@
-"""Seal one completed Bare Personal 2.0.9 APK and verify its private delivery."""
+"""Seal one completed Bare Personal 2.0.10 APK and verify its private delivery."""
 import argparse
 import hashlib
 import io
@@ -21,19 +21,22 @@ import production as collector
 from launcher_labels import EXPECTED, manifest_tree, observed_labels
 from apk_seal import CIPHER_CAP, RECIPIENT
 
-VERSION = '2.0.9'
-CODE = '802000915'
+VERSION = '2.0.10'
+CODE = '802001015'
 PACKAGE = 'org.barebrowser.personal'
-BARE = '019a612f7bb758da20c33ecf43c086e696391aec'
+BARE = 'a0765154d82db7a521e22774a4ad6c4143543582'
 CHROMIUM = '52bdd21723d5db0c9ab11716d38feac74828cf84'
-OFFICIAL_APK = '09305d8e345c28339cc983393e50d7bddf51ca07f213760e21e4556ba6fbf9fa'
+OFFICIAL_APK = '4108fe2788a79933ee21b504c4b3515f8fd7d3302f809384ea4114966f27ed6b'
+PRIOR_SIGNED_APK = 'c67ae6edaf66a0261f52f6f1acf043e985242576ef66993be8a7ffb4c5fe7ae7'
+# SHA-256 of the UTF-8 directory path from the three independently listed reservations.
+OWNER_DIRECTORY_SHA256 = '00a2aa74e597ad31f849a44129020c48d3a3e72eb0897d56293ea18dac4b1398'
 APK_CAP = 450 * 1024**2
-CIPHER = 'Bare-Personal-2.0.9-arm64-v8a.tar.age'
-SCHEMA = 'bare-personal-209-apk-seal-v1'
-SOURCE_SCHEMA = 'bare-personal-209-owner-zip-v1'
-DRAFT_SOURCE_SCHEMA = 'bare-personal-209-owner-draft-v1'
+CIPHER = 'Bare-Personal-2.0.10-arm64-v8a.tar.age'
+SCHEMA = 'bare-personal-210-apk-seal-v1'
+SOURCE_SCHEMA = 'bare-personal-210-owner-zip-v1'
+DRAFT_SOURCE_SCHEMA = 'bare-personal-210-owner-draft-v1'
 ORIGIN_KEYS = ('run', 'attempt', 'ordinal', 'producer_sha', 'accepted_parent', 'claim')
-# From the signed official arm64 2.0.9 manifest. One provider declares three authorities.
+# From the signed official arm64 2.0.10 manifest. One provider declares three authorities.
 PROVIDERS = {
     'org.chromium.chrome.browser.util.ChromeFileProvider': ('.FileProvider',),
     'org.chromium.chrome.browser.download.DownloadFileProvider': ('.DownloadFileProvider',),
@@ -211,10 +214,23 @@ def check_apk(apk, sdk, certificate, observation=None, stage=None):
         require(len(names) == len(set(names)) and archive.testzip() is None, 'Duplicate or corrupt APK entry')
         stage('bundled_ubo')
         with archive.open('assets/bare/ublock_origin.crx') as crx:
-            require(hashlib.sha256(crx.read(4568085)).hexdigest() == collector.UBO_SHA, 'Wrong bundled uBO')
+            require(hashlib.file_digest(crx, 'sha256').hexdigest() == collector.UBO_SHA, 'Wrong bundled uBO')
         stage('arm64_elf')
         check_native(archive)
     return labels
+
+
+def check_prior_update(prior_apk, sdk, certificate):
+    """Compare against the delivered 2.0.9 APK used by existing Personal installs."""
+    require(sha(prior_apk) == PRIOR_SIGNED_APK, 'Different previously delivered Personal APK')
+    observation = {}
+    observe_apk(prior_apk, sdk, observation)
+    prior_package = dict(name=PACKAGE, versionName='2.0.9', versionCode='802000915')
+    require(observation['packages'] == [prior_package] and int(prior_package['versionCode']) < int(CODE)
+            and observation['abi_rows'] == ["native-code: 'arm64-v8a'"], 'Incompatible installed Personal version')
+    collector.verify_signer(prior_apk, certificate, sdk / 'lib/apksigner.jar')
+    return dict(package=PACKAGE, version_name=prior_package['versionName'], version_code=int(prior_package['versionCode']),
+                signed_sha256=PRIOR_SIGNED_APK, certificate_sha256=certificate)
 
 
 def metadata(expected, seen):
@@ -374,12 +390,18 @@ def route(ticket, ledger, ctx, kind='apk'):
     import owner
     dest = ticket['destinations']
     expected_terminal = {k: ctx[k] for k in ('attempt','ordinal','accepted_parent')}
-    require(ledger.get('production_head') == ctx['producer_sha'] and type(ledger.get('run')) is int and
-            ledger['run'] == ctx['run'] and type(ledger.get('origin_claim')) is int and
-            ledger['origin_claim'] == ctx['claim'] and encode(ledger.get('terminal')) == encode(expected_terminal),
+    require(ledger.get('production_head') == ctx['producer_sha'] and
+            all(type(ledger.get(k)) is int and ledger[k] == ctx[k] for k in ('run', 'attempt', 'claim')) and
+            encode(ledger.get('terminal')) == encode(expected_terminal),
             'Private ledger has no matching claimed physical run, attempt, parent and terminal slot')
     require(set(dest) == {'apk', 'cipher', 'ledger'} and
             owner.sha(owner.encode(dest)) == owner.DESTINATION_HASH and ticket['head'] == ctx['producer_sha'] and
+            ticket['genesis'] == ledger['genesis'] == sha(Path(__file__).with_name('upstream-lock.json')) and
+            re.fullmatch('[0-9a-f]{32,64}', ticket['registration_nonce']) and
+            ticket['registration_nonce'] == ledger['registration_nonce'] and
+            ticket['pickup_mode'] == ledger['activation']['mode'] == owner.PICKUP_MODE and
+            ticket['owner_receiver_work'] == ledger['owner_receiver_work'] and
+            owner.sha(ticket['owner_receiver_work'].encode()) == owner.OWNER_WORK_SHA and
             ticket['campaign'] == owner.CAMPAIGN and ticket['repository_id'] == owner.REPO_ID and
             ticket['release_id'] == owner.RELEASE_ID and ticket['branch'] == owner.BRANCH and
             ticket['workflow'] == owner.WORKFLOW and ticket['bare_revision'] == BARE and
@@ -387,17 +409,21 @@ def route(ticket, ledger, ctx, kind='apk'):
             ticket['version_code'] == ledger['version_code'] == int(CODE) and
             ledger['upstream_commit'] == BARE and ticket['abi'] == ledger['abi'] == 'arm64-v8a' and
             ticket['package'] == ledger['package'] == PACKAGE and ticket['recipient'] == ledger['recipient'] == RECIPIENT and
-            ledger['schema'] == 'bare-personal-209-owner-ledger-v1' and ledger['account_id'] == 'personal' and
+            ledger['schema'] == 'bare-personal-210-owner-ledger-v1' and ledger['account_id'] == 'personal' and
             ledger['owner_apk']['library_file_id'] == dest['apk'] and
             ledger['owner_ciphertext']['library_file_id'] == dest['cipher'],
             'Wrong independent ticket, owner reservation, account, version or run head')
     cert = collector.s1_label_resume.checked_final_certificate(ledger['final_certificate_sha256'])
     require(ticket['final_certificate_sha256'] == cert, 'Different final signing certificate')
     reserved = ledger['owner_apk' if kind == 'apk' else 'owner_ciphertext']
-    filename = 'Bare-Personal-2.0.9-arm64-v8a.apk' if kind == 'apk' else CIPHER
-    require(reserved['name'] == Path(reserved['path']).name == filename, 'Wrong owner reservation object')
+    filename = 'Bare-Personal-2.0.10-arm64-v8a.apk' if kind == 'apk' else CIPHER
+    path = reserved.get('path')
+    require(reserved['name'] == filename and (path is None or Path(path).name == filename),
+            'Wrong owner reservation object')
+    versions = [generation(reserved[k]) for k in ('version', 'version_id') if k in reserved]
+    require(versions and all(v == 0 for v in versions), 'Wrong owner reservation generation')
     return dict(owner_destination_id=dest[kind], final_certificate_sha256=cert, account_id='personal',
-                final_path=reserved['path'], reserved_version=generation(reserved['version_id']))
+                final_name=filename, final_path=path, reserved_version=0)
 
 
 def check_pair(args):
@@ -411,16 +437,22 @@ def check_pair(args):
             'Clear intake receipt differs from original build and selected owner slot')
     check_apk(args.signed, args.sdk, owner['final_certificate_sha256'])
     result = collector.compare_signing_payload(args.original, meta, args.signed, owner, args.sdk / 'lib/apksigner.jar')
-    return dict(schema='bare-personal-209-owner-signing-pair-v1', origin=ctx,
+    return dict(schema='bare-personal-210-owner-signing-pair-v1', origin=ctx,
                 destination=owner['owner_destination_id'], certificate_sha256=owner['final_certificate_sha256'],
                 private_cipher=received, **result)
 
 
-def checked_listing(listing, dest):
-    rows = [i for i in listing['items'] if i.get('library_file_id') == dest]
+def checked_listing(listing, owner):
+    rows = [i for i in listing['items'] if i.get('library_file_id') == owner['owner_destination_id']]
     require(listing['surface'] == 'library' and len(rows) == 1 and rows[0].get('is_shared', False) is False,
             'Missing private owner listing, shared or ambiguous object')
-    return rows[0]
+    item = rows[0]
+    path = Path(item['path'])
+    require(item['surface'] == 'library' and item['kind'] == 'file' and path.is_absolute() and
+            str(path) == item['path'] and path.name == owner['final_name'] and
+            hashlib.sha256(str(path.parent).encode()).hexdigest() == OWNER_DIRECTORY_SHA256 and
+            owner['final_path'] in (None, item['path']), 'Wrong directory or file for the private owner reservation')
+    return item
 
 
 def check_published(args):
@@ -429,17 +461,19 @@ def check_published(args):
     pair = document(args.pair)
     check_cipher_receipt(pair['private_cipher'], ctx, route(document(args.ticket), document(args.ledger), ctx, 'cipher'))
     listing, publication = document(args.listing), document(args.publication)
-    item = checked_listing(listing, owner['owner_destination_id'])
+    item = checked_listing(listing, owner)
     require(generation(item['version_id']) == generation(publication['version']) > owner['reserved_version'],
             'Wrong final publication generation')
-    require(pair['schema'] == 'bare-personal-209-owner-signing-pair-v1' and
+    require(pair['schema'] == 'bare-personal-210-owner-signing-pair-v1' and
             encode(pair['origin']) == encode(ctx) and pair['destination'] == owner['owner_destination_id'] and
             pair['certificate_sha256'] == publication['certificate_sha256'] == owner['final_certificate_sha256'] and
             hash_string(pair['input_sha256'], 64) and type(pair['matched_entries']) is int and pair['matched_entries'] > 0 and
             hash_string(pair['signed_sha256'], 64) and pair['signed_sha256'] == publication['signed_sha256'],
             'Final private publication differs from checked original and owner signing result')
     check_apk(args.apk, args.sdk, owner['final_certificate_sha256'])
-    return dict(origin=ctx, **collector.owner_check(owner, listing, publication, args.apk, args.sdk / 'lib/apksigner.jar'))
+    prior = check_prior_update(args.prior_apk, args.sdk, owner['final_certificate_sha256'])
+    return dict(origin=ctx, update_from=prior, **collector.owner_check(dict(owner, final_path=item['path']), listing,
+                                                                      publication, args.apk, args.sdk / 'lib/apksigner.jar'))
 
 
 def check_cipher_receipt(received, ctx, owner):
@@ -460,7 +494,7 @@ def check_source(pickup, ctx, owner_route, seal):
             pickup['ciphertext_sha256'] == seal['sha'] and type(pickup['bytes']) is int and pickup['bytes'] == seal['bytes'],
             'Different physical run, private destination or seal')
     if pickup['schema'] == SOURCE_SCHEMA:
-        require(pickup['artifact_name'] == f"bare-personal-209-owner-{ctx['run']}-a1-s{ctx['ordinal']}" and
+        require(pickup['artifact_name'] == f"bare-personal-210-owner-{ctx['run']}-a1-s{ctx['ordinal']}" and
                 type(pickup['artifact_id']) is int and pickup['artifact_id'] > 0 and
                 type(pickup['artifact_bytes']) is int and 0 < pickup['artifact_bytes'] <= CIPHER_CAP + 2*1024**2 and
                 hash_string(pickup['artifact_sha256'],64) and timestamp(pickup['picked_up_at']) < timestamp(pickup['expires_at']),
@@ -470,7 +504,7 @@ def check_source(pickup, ctx, owner_route, seal):
         require(pickup['repository_id'] == owner.REPO_ID and pickup['release_id'] == owner.RELEASE_ID and
                 all(type(pickup[k]) is int and pickup[k] > 0 for k in ('receipt_id','cipher_id','seal_id','worker_id','cache_id')) and
                 len({pickup[k] for k in ('receipt_id','cipher_id','seal_id')}) == 3 and hash_string(pickup['receipt_sha256'],64) and
-                pickup['cache_key'] == f"bare-personal-209-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{seal['sha']}",
+                pickup['cache_key'] == f"bare-personal-210-terminal-{ctx['run']}-1-s{ctx['ordinal']}-{seal['sha']}",
                 'Wrong private Draft recovery receipt or original cache')
     else:
         raise ValueError('Unknown owner handoff receipt')
@@ -484,10 +518,9 @@ def check_private_cipher(args):
     pickup = document(args.source)
     check_source(pickup,ctx,owner,record)
     check_cipher(args.cipher, record)
-    item = checked_listing(document(args.listing), owner['owner_destination_id'])
+    item = checked_listing(document(args.listing), owner)
     pub = document(args.publication)
-    require(item['kind'] == 'file' and item['surface'] == 'library' and item['path'] == owner['final_path'] and
-            item['file_id'] == pub['file_id'] and pub['library_file_id'] == owner['owner_destination_id'] and
+    require(item['file_id'] == pub['file_id'] and pub['library_file_id'] == owner['owner_destination_id'] and
             generation(item['version_id']) == generation(pub['version']) > owner['reserved_version'] and
             item['size_bytes'] == record['bytes'] and pub['sha256'] == record['sha'],
             'Private ciphertext version, identity, publication or complete readback differs')
@@ -505,7 +538,7 @@ def main():
         'cipher-published': (check_private_cipher, ('cipher','seal','source','listing','publication','ticket','ledger')),
         'open': (open_private, ('cipher','seal','source','identity','sdk','out','listing','publication','ticket','ledger')),
         'pair': (check_pair, ('original','signed','receipt','ticket','ledger','sdk')),
-        'published': (check_published, ('listing','ticket','ledger','publication','pair','apk','sdk')),
+        'published': (check_published, ('listing','ticket','ledger','publication','pair','apk','sdk','prior-apk')),
     }
     for name, (_, paths) in commands.items():
         cmd = ops.add_parser(name)

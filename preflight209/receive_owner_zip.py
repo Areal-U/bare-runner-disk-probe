@@ -48,7 +48,7 @@ def source(run, job, listing, direct, ctx, aid, now):
     qc.require(type(job['id']) is int and job['id'] > 0 and job['run_id'] == rid and job['run_attempt'] == 1 and
                job['head_sha'] == head and job['head_branch'] == owner.BRANCH and
                job['name'].split(' / ')[-1] == f'Compile APK slot {slot}', 'Unexpected original upload job')
-    row = one_artifact(inventory(listing), f'bare-personal-209-owner-{rid}-a1-s{slot}')
+    row = one_artifact(inventory(listing), f'bare-personal-210-owner-{rid}-a1-s{slot}')
     qc.require(row and row['id'] == direct['id'] == aid and type(aid) is int and aid > 0 and
                type(row['size_in_bytes']) is int and 0 < row['size_in_bytes'] <= qc.CIPHER_CAP + 2*1024**2 and
                row['expired'] is False and timestamp(row['created_at']) <= now < timestamp(row['expires_at']),

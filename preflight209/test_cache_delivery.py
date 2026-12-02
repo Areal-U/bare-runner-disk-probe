@@ -23,7 +23,7 @@ class CacheDelivery(unittest.TestCase):
         self.data = b'age-encryption.org/v1\nprivate-fixture-payload'
         self.run, self.slot, self.claim = 9001, 1, 12345
         self.head, self.parent = 'a'*40, 'b'*64
-        self.key = f'bare-personal-209-terminal-9001-1-s1-{sha(self.data)}'
+        self.key = f'bare-personal-210-terminal-9001-1-s1-{sha(self.data)}'
         self.ref = 'refs/heads/' + delivery.owner.BRANCH
         self.ctx = dict(run=self.run, attempt=1, ordinal=self.slot, producer_sha=self.head,
                         accepted_parent=self.parent, claim=self.claim)
@@ -34,7 +34,8 @@ class CacheDelivery(unittest.TestCase):
         (self.folder/delivery.owner_apk.CIPHER).write_bytes(self.data)
         self.env = dict(GITHUB_RUN_ID=str(self.run), GITHUB_JOB='deliver-cached-apk', GITHUB_RUN_ATTEMPT='1',
                         GITHUB_REPOSITORY=delivery.owner.REPO, GITHUB_REF=self.ref, GITHUB_EVENT_NAME='workflow_dispatch',
-                        GITHUB_ACTOR='Areal-U', GITHUB_SHA=self.head, R28_SLOT='1', R28_PARENT_SHA=self.parent,
+                        GITHUB_ACTOR='Areal-U', GITHUB_SHA=self.head, BARE_GENERATION=delivery.owner.VERSION,
+                        GITHUB_WORKFLOW_REF=delivery.normal.WORKFLOW, R28_SLOT='1', R28_PARENT_SHA=self.parent,
                         CLAIM=str(self.claim), REGISTERED_CLAIM=str(self.claim), CACHE_ID='77', CACHE_KEY=self.key,
                         CACHE_MATCH=self.key, CACHE_HIT='true', CIPHER_BYTES=str(len(self.data)),
                         CIPHER_SHA=sha(self.data), SEAL_SHA=sha(self.raw), DELIVERY_LATEST='9999999999')
@@ -47,7 +48,7 @@ class CacheDelivery(unittest.TestCase):
         result = delivery.publish(self.folder, self.env, self.api)
         self.assertEqual(result, delivery.publish(self.folder, self.env, self.api))
         self.assertEqual(len(self.api.data),3)
-        stem = f'r209-{self.run}-a1-s01-'
+        stem = f'r210-{self.run}-a1-s01-'
         self.assertEqual(self.api.data[stem+'apk-seal.json'], self.raw)
         self.assertEqual(self.api.data[stem+'apk.age'], self.data)
         receipt = json.loads(self.api.data[stem+'apk-owner-receipt.json'])
@@ -61,41 +62,19 @@ class CacheDelivery(unittest.TestCase):
 
     def test_worker_and_receiver_identity_or_byte_mismatch_rejects_before_write(self):
         for field,value in [('GITHUB_ACTOR','other'),('GITHUB_REPOSITORY','elsewhere'),('GITHUB_JOB','compile-probe'),
-                ('GITHUB_EVENT_NAME','pull_request'),('GITHUB_REF','refs/heads/main'),('GITHUB_RUN_ATTEMPT','2'),
+                ('GITHUB_EVENT_NAME','pull_request'),('GITHUB_WORKFLOW_REF','other-workflow'),
+                ('BARE_GENERATION','2.0.9'),('R209_RELAY_TRIAL','true'),('GITHUB_REF','refs/heads/main'),('GITHUB_RUN_ATTEMPT','2'),
                 ('CLAIM','99'),('GITHUB_RUN_ID','9002'),('GITHUB_SHA','d'*40),('R28_PARENT_SHA','d'*64),
-                ('R28_SLOT','2'),('CACHE_KEY','other'),('CACHE_ID','0'),('CACHE_HIT','false'),('CACHE_MATCH','other'),
+                ('R28_SLOT','2'),('CACHE_KEY',self.key.replace('210','209',1)),('CACHE_ID','0'),('CACHE_HIT','false'),('CACHE_MATCH','other'),
                 ('SEAL_SHA','d'*64),('CIPHER_BYTES','4'),('DELIVERY_LATEST','1')]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 delivery.publish(self.folder, dict(self.env, **{field:value}), self.api)
-        for field,value in [('recipient','other'),('schema','old'),('attempt',True),('sha','d'*64)]:
+        for field,value in [('recipient','other'),('schema','bare-personal-209-apk-seal-v1'),('attempt',True),('sha','d'*64)]:
             raw=delivery.owner_apk.encode(dict(self.seal,**{field:value}))
             (self.folder/'seal.json').write_bytes(raw)
             with self.subTest(seal=field), self.assertRaises(ValueError):
                 delivery.publish(self.folder, dict(self.env,SEAL_SHA=sha(raw)), self.api)
         self.assertFalse(self.api.data)
-
-    def test_trial_readback_must_finish_before_binding_expiry(self):
-        raw = delivery.owner_apk.encode(dict(self.seal, ordinal=2))
-        (self.folder/'seal.json').write_bytes(raw)
-        prefix = f'trial-r209-{self.run}-a1-s02'
-        key = f'bare-personal-209-terminal-{self.run}-1-s2-{sha(self.data)}'
-        env = dict(self.env, R209_RELAY_TRIAL='true', R28_SLOT='2', CACHE_MATCH=key,
-                   CACHE_KEY=key, SEAL_SHA=sha(raw), DELIVERY_LATEST='100')
-        self.enterContext(patch.object(delivery.normal, 'private_stem', return_value=prefix))
-        for finished in (99, 100, 101):
-            with self.subTest(finished=finished):
-                now = [98]
-                def verify(api, rows, deadline):
-                    self.assertEqual(deadline, 100)
-                    now[0] = finished
-                    return True, {}
-                self.visibility.side_effect = verify
-                if finished < 100:
-                    result = delivery.publish(self.folder, env, self.api, clock=lambda: now[0])
-                    self.assertEqual(result['receipt_id'], self.api.assets[prefix+'-apk-owner-receipt.json']['id'])
-                else:
-                    with self.assertRaisesRegex(ValueError, 'Owner transfer window closed'):
-                        delivery.publish(self.folder, env, self.api, clock=lambda: now[0])
 
     def test_production_visibility_keeps_the_reserved_readback_tail(self):
         now = [100]
@@ -106,7 +85,7 @@ class CacheDelivery(unittest.TestCase):
         self.visibility.side_effect = verify
         result = delivery.publish(self.folder, dict(self.env, DELIVERY_LATEST='100'),
                                   self.api, clock=lambda: now[0])
-        self.assertEqual(result['receipt_id'], self.api.assets['r209-9001-a1-s01-apk-owner-receipt.json']['id'])
+        self.assertEqual(result['receipt_id'], self.api.assets['r210-9001-a1-s01-apk-owner-receipt.json']['id'])
 
     def test_cache_only_two_files_and_supported_types(self):
         extra = self.folder/'extra'; extra.touch()

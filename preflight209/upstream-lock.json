@@ -1,6 +1,6 @@
 {
-  "bare_commit": "019a612f7bb758da20c33ecf43c086e696391aec",
-  "bare_tree": "962d2ef7453447f0c47969b18e8f6ac06e417b0a",
+  "bare_commit": "a0765154d82db7a521e22774a4ad6c4143543582",
+  "bare_tree": "427d9e6c7ce08108fdb29b8f40fa64fccb3bf4f8",
   "chromium_commit": "52bdd21723d5db0c9ab11716d38feac74828cf84",
   "chromium_version": "158.0.8127.42",
   "clang_package": "llvmorg-24-init-14453-ge063be79-1",
@@ -8,8 +8,8 @@
   "label_files": {
     "app_name": {
       "file": "channel_constants.xml",
-      "official_sha256": "76ec311c9bb019d8ddf995270c7e64a77e58f30481dfac36eae8347716a3c0f6",
-      "personal_sha256": "e2cf0b3a31f82d5a17c0f8aa956d440edff80ffcc1a1424a9e83607cf807913e"
+      "official_sha256": "ad92882ac37f63f2a4c850ae4fbbd0387e3592da3343d196e6d6c0327d1aee9f",
+      "personal_sha256": "a500a541055e181eccbccc847fd4f2aecde63e52e3c3d5c285569fd0b320244e"
     },
     "bare_launcher_label": {
       "file": "bare_launcher_label.xml",
@@ -17,10 +17,10 @@
       "personal_sha256": "e97675848cc5cb05e95ba9fa826948c304eeadffccd6147ce0a7912d2863ab65"
     }
   },
-  "patch_count": 374,
-  "patch_tree": "261f63d5db7156edc1426268522e264971baad81",
+  "patch_count": 385,
+  "patch_tree": "a759f1c8f36466e5b2c5c33ce8413b6feff55011",
   "patched_manifest_sha256": "7f0b5223ae72e3a9898fb1a7d8010d8ceb69712af277b1dd610a8a41bffec017",
-  "personal_gn_sha256": "bdb8722ccd0e53fa49afa9d908b19021c8b01c4ab2b36e4c7cc264dbd2517a92",
+  "personal_gn_sha256": "b65b3303e016119c9b43b091961ffce494820fa688511a83394212b985c08bf3",
   "personal_package": "org.barebrowser.personal",
   "siso_revision": "dfc32e4edca158cff2b64a1658ee3940f0116b3a",
   "source_files": {
@@ -36,8 +36,8 @@
     "v8/tools/builtins-pgo/download_profiles.py": "b580e440c69f23e3e29fc386c137902b6fddf57fcda7b7b61e61d1c60e765931"
   },
   "ubo_sha256": "d688ed3f0262ec4f8bdcd4c8f65987c5444c560aeb387a9e02aca1facdfa7046",
-  "upstream_gn_sha256": "2382c95937bfdbea6d670377ae197c159c9d756e199f7cfece995cd30034b8ef",
+  "upstream_gn_sha256": "91d878559d35fa8441307df35bcac044c234c46bfb1abde2688f149146e180ea",
   "v8_commit": "b601a2347f005e8bfadd32f285df97ffba5cf1bd",
-  "version": "2.0.9",
-  "version_code": 802000915
+  "version": "2.0.10",
+  "version_code": 802001015
 }

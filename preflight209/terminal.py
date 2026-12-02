@@ -5,6 +5,7 @@ import sys
 import shutil
 import os
 import json
+import stat
 import zipfile
 import hashlib
 import subprocess
@@ -15,6 +16,7 @@ import artifact_poll
 import bridge
 import storage_admission as storage
 import owner
+import owner_apk
 from checkpoint209 import require, digest
 
 
@@ -71,19 +73,28 @@ def main():
     args = p.parse_args()
     run = int(os.environ['GITHUB_RUN_ID'])
     slot = int(os.environ['R28_SLOT'])
-    name = f'bare-personal-209-owner-{run}-a1-s{slot}'
-    names = {'seal.json','Bare-Personal-2.0.9-arm64-v8a.tar.age'}
-    require({p.name for p in args.local.iterdir()} == names, 'Unexpected encrypted files')
-    seal = json.loads((args.local/'seal.json').read_bytes())
-    cipher = args.local/'Bare-Personal-2.0.9-arm64-v8a.tar.age'
-    seal_sha = digest(args.local/'seal.json')
-    require(seal['schema']=='bare-personal-209-apk-seal-v1' and seal['run']==run and seal['ordinal']==slot
-            and seal['attempt']==1 and seal['claim']==int(os.environ['R28_COLLECTION_CLAIM'])
-            and seal['accepted_parent']==os.environ['R28_PARENT_SHA']
-            and seal['producer_sha']==os.environ['GITHUB_SHA'] and seal['recipient']==os.environ['R28_OWNER_RECIPIENT']
-            and cipher.is_file() and not cipher.is_symlink() and digest(cipher)==seal['sha']
-            and cipher.stat().st_size==seal['bytes'], 'Mismatched encrypted APK source')
-    cache_key = f"bare-personal-209-terminal-{run}-1-s{slot}-{seal['sha']}"
+    ref = 'refs/heads/' + owner.BRANCH
+    require(os.environ.get('BARE_GENERATION') == owner.VERSION and os.environ.get('GITHUB_RUN_ATTEMPT') == '1'
+            and os.environ.get('GITHUB_REPOSITORY') == owner.REPO and os.environ.get('GITHUB_REF') == ref
+            and os.environ.get('GITHUB_WORKFLOW_REF') == f'{owner.REPO}/{owner.WORKFLOW}@{ref}'
+            and os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and os.environ.get('GITHUB_ACTOR') == owner.OWNER['login']
+            and os.environ.get('R209_RELAY_TRIAL', 'false') == 'false', 'Foreign terminal workflow, generation or attempt')
+    name = f'bare-personal-210-owner-{run}-a1-s{slot}'
+    names = {'seal.json', owner_apk.CIPHER}
+    require(not args.local.is_symlink() and {p.name for p in args.local.iterdir()} == names, 'Unexpected encrypted files')
+    seal_file = args.local/'seal.json'
+    require(stat.S_ISREG(seal_file.lstat().st_mode) and 0 < seal_file.stat().st_size <= 4096, 'Invalid local seal')
+    raw = seal_file.read_bytes()
+    seal = json.loads(raw)
+    origin = dict(run=run, attempt=1, ordinal=slot, claim=int(os.environ['R28_COLLECTION_CLAIM']),
+                  accepted_parent=os.environ['R28_PARENT_SHA'], producer_sha=os.environ['GITHUB_SHA'])
+    owner_apk.check_seal(seal, origin)
+    require(raw == owner_apk.encode(seal) and seal['recipient'] == os.environ['R28_OWNER_RECIPIENT'],
+            'Mismatched encrypted APK source')
+    cipher = args.local/owner_apk.CIPHER
+    owner_apk.check_cipher(cipher, seal)
+    seal_sha = hashlib.sha256(raw).hexdigest()
+    cache_key = f"bare-personal-210-terminal-{run}-1-s{slot}-{seal['sha']}"
     print('R209_ENCRYPTED_ORIGIN',json.dumps(dict(run=run,slot=slot,seal_sha=seal_sha,cipher_sha=seal['sha'],
           cipher_bytes=seal['bytes'],claim=seal['claim'],parent=seal['accepted_parent'],head=seal['producer_sha'])))
     if args.mode=='cache-prepare':
@@ -132,17 +143,16 @@ def main():
                               +bridge.REPO+'/actions/artifacts/'+str(a['id'])+'/zip"\n').encode(),check=True)
         require(path.stat().st_size == a['size_in_bytes'] and 'sha256:'+digest(path) == a['digest'],
                 'Downloaded provider artifact receipt changed')
-        expected = {p.name:p for p in args.local.iterdir()}
-        require(set(expected) == {'seal.json','Bare-Personal-2.0.9-arm64-v8a.tar.age'}, 'Unexpected upload contents')
+        expected = {'seal.json': (len(raw), seal_sha), owner_apk.CIPHER: (seal['bytes'], seal['sha'])}
         with zipfile.ZipFile(path) as z:
             require(len(z.infolist()) == len(expected) and set(z.namelist()) == set(expected), 'Wrong owner ZIP members')
-            for n, file in expected.items():
-                require(z.getinfo(n).file_size == file.stat().st_size, 'Owner file size differs')
+            for n, (size, sha) in expected.items():
+                require(z.getinfo(n).file_size == size, 'Owner file size differs')
                 with z.open(n) as stream:
                     h = hashlib.sha256()
                     while block := stream.read(1024**2):
                         h.update(block)
-                require(h.hexdigest() == digest(file), 'Owner bytes differ')
+                require(h.hexdigest() == sha, 'Owner bytes differ')
     bridge.output(decision='present',artifact_id=a['id'],artifact_digest=a['digest'],expires_at=a['expires_at'])
     print('R209_OWNER_ARTIFACT', json.dumps({k:a[k] for k in ['id','name','size_in_bytes','digest','expires_at']}))
 

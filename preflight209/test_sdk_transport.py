@@ -169,7 +169,7 @@ class WorkflowTransport(unittest.TestCase):
         verdict = 'candidate' if candidate else 'failed'
         self.assertIn('peer_status='+verdict,self.out.read_text().splitlines())
         if candidate:
-            self.assertTrue(any(a['name']=='r209-17-a1-s01-manifest.json' for a in draft.assets))
+            self.assertTrue(any(a['name']=='r210-17-a1-s01-manifest.json' for a in draft.assets))
             self.assertIn('private_readback_verified=true',self.out.read_text().splitlines())
             raw_zip = self.work/'sdk.zip'
             raw_zip.write_bytes(self.service.archive)
