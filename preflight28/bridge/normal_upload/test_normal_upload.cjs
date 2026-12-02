@@ -55,19 +55,27 @@ test('the generation selects the artifact name, key, schema and allowed checkpoi
   const f = fixture();
   try {
     const parent = '5'.repeat(64);
-    const env = {...f.env, GITHUB_REF: 'refs/heads/bare-coexist-v2.0.9', BARE_GENERATION: '2.0.9',
-      GITHUB_SHA: f.env.R28_HEAD_SHA, GITHUB_EVENT_NAME: 'workflow_dispatch',
+    const env = {...f.env, GITHUB_REF: 'refs/heads/bare-coexist-v2.0.10', BARE_GENERATION: '2.0.10',
+      GITHUB_SHA: f.env.R28_HEAD_SHA, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ACTOR: 'Areal-U',
+      GITHUB_WORKFLOW_REF: f.env.GITHUB_REPOSITORY + '/.github/workflows/bare-checkpoint-transfer.yml@refs/heads/bare-coexist-v2.0.10',
       R28_PARENT_SHA: parent, R28_PARENT_IDENTITY: parent};
     for (const slot of [1, 12, 13, 99, 100]) {
       env.R28_SLOT = String(slot);
-      env.INPUT_NAME = `r209-${env.GITHUB_RUN_ID}-a1-s${String(slot).padStart(2,'0')}-outcome`;
-      const record = {...f.record, schema:'bare-personal-209-checkpoint-v1', ordinal:slot,
-        key:`bare-personal-209-${env.GITHUB_RUN_ID}-1-checkpoint-s${slot}`,
+      env.INPUT_NAME = `r210-${env.GITHUB_RUN_ID}-a1-s${String(slot).padStart(2,'0')}-outcome`;
+      const record = {...f.record, schema:'bare-personal-210-checkpoint-v1', ordinal:slot,
+        key:`bare-personal-210-${env.GITHUB_RUN_ID}-1-checkpoint-s${slot}`,
         parent_sha:parent, parent_identity:parent};
       fs.writeFileSync(f.outcome, JSON.stringify(record));
-      if (slot < 100) assert.doesNotThrow(() => validateScope(env));
+      if (slot < 100) {
+        assert.doesNotThrow(() => validateScope(env));
+        for (const change of [{BARE_GENERATION: '2.0.9'}, {R28_PARENT_RUN: '46480377137'},
+          {GITHUB_REF: 'refs/heads/bare-personal-2.0.10-preflight.1'}, {R209_RELAY_TRIAL: 'true'},
+          {GITHUB_WORKFLOW_REF: 'unrelated'}]) {
+          assert.throws(() => validateScope({...env, ...change}));
+        }
+      }
       else assert.throws(() => validateScope(env));
-      assert.throws(() => validateScope({...env, INPUT_NAME:env.INPUT_NAME.replace('r209-','r28-')}));
+      assert.throws(() => validateScope({...env, INPUT_NAME:env.INPUT_NAME.replace('r210-','r28-')}));
       fs.writeFileSync(f.outcome, JSON.stringify({...record, key:f.record.key}));
       assert.throws(() => validateScope(env));
     }
