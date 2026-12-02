@@ -5,22 +5,26 @@ run-name: Bare Personal 2.0.10 ARM64 ${{ inputs.mode }}
     inputs:
       mode:
         type: choice
-        description: Build the APK or verify the fixed release inputs
+        description: Build the APK, verify source inputs, or certify the saved S1
         options:
         - build-apk
         - verify-inputs
+        - verify-checkpoint
         default: build-apk
       preflight_run_id:
-        description: Production only. Successful input verification run on the same commit
+        description: Production only. Successful verification run on the same commit
         type: string
       owner_alias_sha:
-        description: Production only. Owner-observed Draft tag digest
+        description: Current private Draft tag digest for production or checkpoint verification
         type: string
       ticket_id:
         description: Production only. Exact asset ID or digest-bound lookup
         type: string
       ticket_sha:
         description: Production only. SHA-256 of the new owner ticket
+        type: string
+      resume:
+        description: Exact JSON selector for the preserved 2.0.10 S1, empty for cold production
         type: string
 permissions: {}
 concurrency:
@@ -30,9 +34,40 @@ env:
   BARE_GENERATION: 2.0.10
   R28_HEAD_SHA: ${{ github.sha }}
 jobs:
+  checkpoint-privacy:
+    if: ${{ inputs.mode == 'verify-checkpoint' || (inputs.mode == 'build-apk' && inputs.resume != '') }}
+    name: Verify original private checkpoint receipt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      receipt: ${{ steps.check.outputs.receipt }}
+    env:
+      R209_DRAFT_ALIAS_SHA: ${{ inputs.owner_alias_sha }}
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ github.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Stage the pinned private transfer client
+      run: python3 preflight28/transport/prepare.py tools
+    - name: Verify original S1 bytes and four anonymous routes
+      id: check
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 preflight209/recovery210_receipt.py
+
   admit:
-    if: ${{ inputs.mode == 'build-apk' }}
-    name: Verify new generation and bind owner registration
+    needs: checkpoint-privacy
+    if: >-
+      ${{ !cancelled() &&
+        ((inputs.mode == 'build-apk' && inputs.resume == '' && needs.checkpoint-privacy.result == 'skipped') ||
+        ((inputs.mode == 'build-apk' || inputs.mode == 'verify-checkpoint') && inputs.resume != '' &&
+          needs.checkpoint-privacy.result == 'success')) }}
+    name: ${{ inputs.mode == 'verify-checkpoint' && 'Check the certified S1 and fixed build inputs' || 'Verify new generation and bind owner registration' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -52,37 +87,22 @@ jobs:
     - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       with:
         ref: ${{ github.sha }}
+        fetch-depth: ${{ inputs.resume != '' && '0' || '1' }}
         persist-credentials: false
-    - name: Select the fresh release source
-      id: source
-      run: python3 preflight209/campaign.py start
-    - name: Check the tested release commit and exact verification jobs before consuming the ticket
+    - name: Match the reviewed run, source commit and exact successful jobs
       env:
         GH_TOKEN: ${{ github.token }}
-        PREFLIGHT: ${{ inputs.preflight_run_id }}
-      run: |
-        set -euo pipefail
-        [[ $PREFLIGHT =~ ^[1-9][0-9]{0,18}$ && $PREFLIGHT != "$GITHUB_RUN_ID" ]]
-        review_branch=bare-personal-2.0.10-preflight.1
-        api="repos/$GITHUB_REPOSITORY"
-        git fetch --quiet --depth=1 --no-tags origin "refs/heads/$review_branch"
-        [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$GITHUB_SHA" ]]
-        gh api "$api/actions/runs/$PREFLIGHT" | jq -e --arg sha "$GITHUB_SHA" --arg review_branch "$review_branch" '
-          .head_sha == $sha and .head_branch == $review_branch and .run_attempt == 1 and
-          .repository.id == 1450926240 and .head_repository.id == 1450926240 and
-          .actor.id == 292261483 and .event == "workflow_dispatch" and
-          .path == ".github/workflows/bare-checkpoint-transfer.yml" and
-          .status == "completed" and .conclusion == "success"' >/dev/null
-        gh api "$api/actions/runs/$PREFLIGHT/attempts/1/jobs?per_page=100" |
-          jq -e --arg sha "$GITHUB_SHA" --arg run "$PREFLIGHT" '
-            .total_count == (.jobs | length) and
-            ([.jobs[] | select(.conclusion == "success" and .head_sha == $sha and
-              .run_attempt == 1 and (.run_id | tostring) == $run) | .name] | sort) ==
-            (["Verify 2.0.10 inputs on a standard runner", "Issue finite reads of both verified Ubuntu inputs",
-              "Restore and verify the sample on a fresh runner"] | sort)' >/dev/null
+      run: python3 preflight209/reviewed_run210.py
     - name: Stage pinned private transfer client
       run: python3 preflight28/transport/prepare.py tools
+    - name: Admit the release source and any independently verified predecessor
+      id: source
+      env:
+        GH_TOKEN: ${{ github.token }}
+        R210_RECOVERY_RECEIPT: ${{ needs.checkpoint-privacy.outputs.receipt }}
+      run: python3 preflight209/campaign.py start
     - name: Bind the independently registered private destination
+      if: ${{ inputs.mode == 'build-apk' }}
       env:
         GH_TOKEN: ${{ github.token }}
         TICKET: ${{ inputs.ticket_id }}
@@ -284,7 +304,7 @@ jobs:
         R209_GENESIS: ${{ needs.verify-inputs.outputs.genesis }}
       run: python3 preflight209/verify_inputs.py readback "$RUNNER_TEMP/bare-210-input-check" --receipt-sha "$RECEIPT_SHA"
   slot01:
-    if: ${{ inputs.mode == 'build-apk' }}
+    if: ${{ !cancelled() && inputs.mode == 'build-apk' && needs.admit.result == 'success' }}
     needs: admit
     permissions:
       contents: write
@@ -305,7 +325,7 @@ jobs:
     needs:
     - admit
     - slot01
-    if: ${{ needs.slot01.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot01.result == 'success' && needs.slot01.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -325,7 +345,7 @@ jobs:
     needs:
     - admit
     - slot02
-    if: ${{ needs.slot02.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot02.result == 'success' && needs.slot02.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -345,7 +365,7 @@ jobs:
     needs:
     - admit
     - slot03
-    if: ${{ needs.slot03.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot03.result == 'success' && needs.slot03.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -365,7 +385,7 @@ jobs:
     needs:
     - admit
     - slot04
-    if: ${{ needs.slot04.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot04.result == 'success' && needs.slot04.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -385,7 +405,7 @@ jobs:
     needs:
     - admit
     - slot05
-    if: ${{ needs.slot05.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot05.result == 'success' && needs.slot05.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -405,7 +425,7 @@ jobs:
     needs:
     - admit
     - slot06
-    if: ${{ needs.slot06.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot06.result == 'success' && needs.slot06.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -425,7 +445,7 @@ jobs:
     needs:
     - admit
     - slot07
-    if: ${{ needs.slot07.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot07.result == 'success' && needs.slot07.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -445,7 +465,7 @@ jobs:
     needs:
     - admit
     - slot08
-    if: ${{ needs.slot08.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot08.result == 'success' && needs.slot08.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -465,7 +485,7 @@ jobs:
     needs:
     - admit
     - slot09
-    if: ${{ needs.slot09.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot09.result == 'success' && needs.slot09.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -485,7 +505,7 @@ jobs:
     needs:
     - admit
     - slot10
-    if: ${{ needs.slot10.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot10.result == 'success' && needs.slot10.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write
@@ -505,7 +525,7 @@ jobs:
     needs:
     - admit
     - slot11
-    if: ${{ needs.slot11.outputs.kind == 'checkpoint' }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' && needs.slot11.result == 'success' && needs.slot11.outputs.kind == 'checkpoint' }}
     permissions:
       contents: write
       actions: write

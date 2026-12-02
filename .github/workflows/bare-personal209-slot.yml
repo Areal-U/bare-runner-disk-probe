@@ -423,6 +423,8 @@ jobs:
       private_readback_verified: ${{ steps.publish.outputs.private_readback_verified }}
       checkpoint_advanced: ${{ steps.publish.outputs.checkpoint_advanced }}
       checkpoint_can_resume: ${{ steps.publish.outputs.checkpoint_can_resume }}
+      visibility_retry: ${{ steps.publish.outputs.visibility_retry }}
+      recovery_status: ${{ steps.publish.outputs.recovery_status }}
     steps:
     - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       with:
@@ -512,14 +514,49 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: python3 preflight28/bridge/normal.py publish
       if: ${{ steps.peer_wait_outcome.outputs.id != '' || steps.peer_wait_outcome.outputs.packets_ready == 'true' }}
+  visibility-retry:
+    name: Recheck private checkpoint slot ${{ inputs.ordinal }}
+    needs: [lease, compile-probe, draft-publisher]
+    if: ${{ !cancelled() && needs.lease.result == 'success' && needs.compile-probe.result == 'success' && needs.draft-publisher.result == 'success' && needs.compile-probe.outputs.kind == 'checkpoint' && needs.draft-publisher.outputs.peer_status == 'candidate' && needs.draft-publisher.outputs.recovery_status == 'manifest_present_visibility_pending' && needs.draft-publisher.outputs.visibility_retry != '' && needs.draft-publisher.outputs.checkpoint_advanced == 'false' && needs.draft-publisher.outputs.private_readback_verified == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    permissions:
+      # The private Draft is visible to push-capable identities. The verifier admits only GET and HEAD.
+      contents: write
+      actions: read
+    outputs:
+      receipt: ${{ steps.recheck.outputs.receipt }}
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Stage the pinned private reader
+      run: python3 preflight28/transport/prepare.py tools
+    - name: Read back the rate-limited checkpoint
+      id: recheck
+      env:
+        GH_TOKEN: ${{ github.token }}
+        R28_COLLECTION_CLAIM: ${{ needs.lease.outputs.claim }}
+        R28_STORAGE_UNTIL: ${{ needs.lease.outputs.storage_until }}
+        R209_LATEST_START: ${{ needs.lease.outputs.latest_start }}
+        R210_PENDING: ${{ needs.draft-publisher.outputs.visibility_retry }}
+        R210_MANIFEST: ${{ needs.draft-publisher.outputs.checkpoint_manifest_id }}
+        R210_MANIFEST_SHA: ${{ needs.draft-publisher.outputs.checkpoint_manifest_sha }}
+        R210_ARCHIVE_SHA: ${{ needs.draft-publisher.outputs.checkpoint_sha }}
+        R210_IDENTITY: ${{ needs.draft-publisher.outputs.checkpoint_identity }}
+        R210_HEADROOM: ${{ needs.compile-probe.outputs.headroom }}
+      run: python3 preflight209/visibility_retry210.py produce
   certify:
     name: Certify exact private result
     needs:
+    - lease
     - compile-probe
     - draft-publisher
     - deliver-cached-apk
+    - visibility-retry
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: ${{ needs.visibility-retry.result == 'success' && 8 || 4 }}
     permissions:
       contents: read
       actions: read
@@ -536,6 +573,25 @@ jobs:
       with:
         ref: ${{ github.sha }}
         persist-credentials: false
+    - name: Validate the fresh physical retry receipt
+      id: rechecked
+      if: ${{ needs.visibility-retry.result == 'success' }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        R28_COLLECTION_CLAIM: ${{ needs.lease.outputs.claim }}
+        R28_STORAGE_UNTIL: ${{ needs.lease.outputs.storage_until }}
+        R209_LATEST_START: ${{ needs.lease.outputs.latest_start }}
+        R210_PENDING: ${{ needs.draft-publisher.outputs.visibility_retry }}
+        R210_MANIFEST: ${{ needs.draft-publisher.outputs.checkpoint_manifest_id }}
+        R210_MANIFEST_SHA: ${{ needs.draft-publisher.outputs.checkpoint_manifest_sha }}
+        R210_ARCHIVE_SHA: ${{ needs.draft-publisher.outputs.checkpoint_sha }}
+        R210_IDENTITY: ${{ needs.draft-publisher.outputs.checkpoint_identity }}
+        R210_HEADROOM: ${{ needs.compile-probe.outputs.headroom }}
+        R210_VERIFIED_RECEIPT: ${{ needs.visibility-retry.outputs.receipt }}
+      run: |
+        set -euo pipefail
+        python3 preflight28/transport/prepare.py tools
+        python3 preflight209/visibility_retry210.py accept
     - name: Require ordinary and independent consumer evidence
       id: cert
       env:
@@ -544,8 +600,8 @@ jobs:
         WORKER: ${{ needs.compile-probe.outputs.kind }}
         TERMINAL: ${{ needs.compile-probe.outputs.terminal }}
         PEER: ${{ needs.draft-publisher.outputs.peer_status }}
-        READBACK: ${{ needs.draft-publisher.outputs.private_readback_verified }}
-        ADVANCED: ${{ needs.draft-publisher.outputs.checkpoint_advanced }}
+        READBACK: ${{ steps.rechecked.outputs.verified || needs.draft-publisher.outputs.private_readback_verified }}
+        ADVANCED: ${{ steps.rechecked.outputs.verified || needs.draft-publisher.outputs.checkpoint_advanced }}
         MANIFEST: ${{ needs.draft-publisher.outputs.checkpoint_manifest_id }}
         MANIFEST_SHA: ${{ needs.draft-publisher.outputs.checkpoint_manifest_sha }}
         PARENT: ${{ needs.draft-publisher.outputs.checkpoint_sha }}
@@ -556,8 +612,9 @@ jobs:
       run: |-
         python3 preflight209/campaign.py certify
         echo "next_slot=$(( R28_SLOT + 1 ))" >> "$GITHUB_OUTPUT"
-    if: ${{ !cancelled() && needs.compile-probe.result == 'success' && needs.draft-publisher.result == 'success' && (needs.deliver-cached-apk.result
-      == 'success' || needs.deliver-cached-apk.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.lease.result == 'success' && needs.compile-probe.result == 'success' && needs.draft-publisher.result == 'success'
+      && (needs.visibility-retry.result == 'success' || needs.visibility-retry.result == 'skipped')
+      && (needs.deliver-cached-apk.result == 'success' || needs.deliver-cached-apk.result == 'skipped') }}
   deliver-cached-apk:
     name: Recover original owner ciphertext from exact cache
     needs:
