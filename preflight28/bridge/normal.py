@@ -83,6 +83,7 @@ def production_dispatch():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     b.require(dispatch(os.environ, event) == "build-apk" and os.environ.get("R209_RELAY_TRIAL", "false") == "false",
               "Only the normal production workflow may create private checkpoint names")
+    return event["inputs"]
 
 
 def parent_read_run(selector=None):
@@ -90,7 +91,9 @@ def parent_read_run(selector=None):
     current = b.env_int("GITHUB_RUN_ID")
     origin = os.environ.get("R28_PARENT_RUN", "")
     if R209:
-        b.require(not origin and selector is None, "2.0.10 accepts only checkpoints from the current run")
+        import resume_parent210
+        b.require(selector is None, "Use the production event's checkpoint selector")
+        return resume_parent210.parent_run(os.environ, production_dispatch())
     if not origin:
         return current
     if r30_parent.authorized(os.environ):
@@ -121,7 +124,7 @@ def context():
     b.require(os.environ["GITHUB_REPOSITORY"] == b.REPO and re.fullmatch("[0-9a-f]{40}", head)
               and b.sha(parent) and b.sha(identity), "Invalid immutable generation")
     if R209:
-        production_dispatch()
+        parent_read_run()
         lock = Path(__file__).resolve().parents[2] / "preflight209/upstream-lock.json"
         genesis = b.digest(lock)
         b.require(os.environ.get("R209_GENESIS") == genesis and
@@ -308,10 +311,18 @@ def list_private(api):
 
 
 def get_manifest(mid, expected_sha, number, *, run_id=None):
-    run = b.env_int("GITHUB_RUN_ID") if run_id is None else run_id
+    current = b.env_int("GITHUB_RUN_ID")
+    run = current if run_id is None else run_id
+    original_s1 = R209 and run != current
     if R209:
-        production_dispatch()
-        b.require(run == b.env_int("GITHUB_RUN_ID"), "Cross-run checkpoint manifest is not a production input")
+        parent_run = parent_read_run()
+        if original_s1:
+            import recovery210
+            b.require(run == parent_run == recovery210.RUN and number == recovery210.ORDINAL and
+                      (mid, expected_sha) == (recovery210.MANIFEST, recovery210.MANIFEST_SHA),
+                      "Cross-run manifest does not match the admitted 2.0.10 S1")
+        elif number == slot() - 1:
+            b.require(parent_run == current, "Current run cannot substitute its own S1")
     expected_key = logical(number, run_id=run)
     migrated = not R209 and run_id == r30_parent.RUN and number == 1 and r30_parent.authorized(os.environ)
     api=b.auth_api()
@@ -324,6 +335,10 @@ def get_manifest(mid, expected_sha, number, *, run_id=None):
     api.download(mid,row["size"],expected_sha,buf)
     m=json.loads(buf.getvalue())
     head = r30_parent.PRODUCER if migrated else os.environ["R28_HEAD_SHA"]
+    if original_s1:
+        import resume_parent210
+        resume_parent210.check_manifest(m)
+        head = recovery210.HEAD
     b.require(m["schema"]==SCHEMA and m["key"]==expected_key and m["ordinal"]==number
               and m["run"]==run and m["attempt"]==1 and
               m["producer_sha"]==head and sha_check(m["sha256"]) and
@@ -408,7 +423,12 @@ def acquire():
         b.require(m is None and not rec["endpoints"],"First slot cannot receive a checkpoint")
         return
     head = os.environ["R28_HEAD_SHA"]
-    if not R209 and r30_parent.authorized(os.environ):
+    if R209 and parent_run != b.env_int("GITHUB_RUN_ID"):
+        import recovery210
+        import resume_parent210
+        resume_parent210.check_manifest(m)
+        head = recovery210.HEAD
+    elif not R209 and r30_parent.authorized(os.environ):
         head = r30_parent.PRODUCER
     b.require(m["schema"] == SCHEMA, "Restored checkpoint schema differs")
     b.require(m["run"]==parent_run and m["attempt"]==1 and m["ordinal"]==slot()-1 and
@@ -612,6 +632,15 @@ def verify_outputs(mid,sha_manifest,deadline):
     if R209:
         b.require(type(m.get("next_has_headroom")) is bool, "Missing next physical slot headroom")
         b.output(checkpoint_can_resume=str(m["next_has_headroom"]).lower())
+        if not verified:
+            from visibility_retry210 import pending_reset
+            retry_at = pending_reset(observations)
+            if retry_at is not None:
+                candidate = dict(context=context(), claim=b.env_int("R28_COLLECTION_CLAIM"), manifest=mid,
+                                 manifest_sha=sha_manifest, archive_sha=m["sha256"], identity=m["identity"],
+                                 headroom=m["next_has_headroom"], retry_at=retry_at,
+                                 assets=[[aid, observations[aid]["bytes"], observations[aid]["sha256"]] for aid in ids])
+                b.output(visibility_retry=json.dumps(candidate, sort_keys=True, separators=(",", ":")))
     b.output(checkpoint_manifest_id=mid,checkpoint_manifest_sha=sha_manifest,checkpoint_sha=m["sha256"],
              checkpoint_bytes=m["bytes"],checkpoint_identity=m["identity"],checkpoint_key=m["key"],
              checkpoint_ordinal=m["ordinal"],producer_sha=m["producer_sha"],private_readback_verified=flag,
