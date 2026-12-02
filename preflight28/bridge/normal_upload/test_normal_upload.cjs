@@ -5,7 +5,27 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const {invoke, validateScope, checkedBundle} = require('./index.cjs');
+const {invoke, validateScope, validateWorker, checkedBundle} = require('./index.cjs');
+
+const ORIGINAL = {origin_run:46833579483, ordinal:1, manifest_id:821838671,
+  manifest_sha:'d57d80175405c46756d344ef2f8390bf5c7d14650bee26c723249a75e1fa6ed6'};
+const genesis = 'b007c26dcb1347e713f1649e54e68b5c1a71b583a8e52a706e048f8f493513f6';
+
+function writeEvent(env, resume) {
+  const event = {repository:{id:1450926240, full_name:env.GITHUB_REPOSITORY}, sender:{id:292261483, login:'Areal-U'},
+    inputs:{mode:'build-apk', resume:resume ? JSON.stringify(resume) : ''}};
+  fs.writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(event));
+}
+
+function personal(f) {
+  const ref = 'refs/heads/bare-coexist-v2.0.10';
+  const env = {...f.env, GITHUB_REF:ref, BARE_GENERATION:'2.0.10', GITHUB_SHA:f.env.R28_HEAD_SHA,
+    GITHUB_EVENT_NAME:'workflow_dispatch', GITHUB_ACTOR:'Areal-U', R209_GENESIS:genesis,
+    GITHUB_EVENT_PATH:path.join(f.temp, 'event.json'), R28_COLLECTION_CLAIM:'888019997',
+    GITHUB_WORKFLOW_REF:`${f.env.GITHUB_REPOSITORY}/.github/workflows/bare-checkpoint-transfer.yml@${ref}`};
+  writeEvent(env, null);
+  return env;
+}
 
 function fixture() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'normal-upload-test-'));
@@ -55,16 +75,16 @@ test('the generation selects the artifact name, key, schema and allowed checkpoi
   const f = fixture();
   try {
     const parent = '5'.repeat(64);
-    const env = {...f.env, GITHUB_REF: 'refs/heads/bare-coexist-v2.0.10', BARE_GENERATION: '2.0.10',
-      GITHUB_SHA: f.env.R28_HEAD_SHA, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ACTOR: 'Areal-U',
-      GITHUB_WORKFLOW_REF: f.env.GITHUB_REPOSITORY + '/.github/workflows/bare-checkpoint-transfer.yml@refs/heads/bare-coexist-v2.0.10',
-      R28_PARENT_SHA: parent, R28_PARENT_IDENTITY: parent};
+    const env = personal(f);
     for (const slot of [1, 12, 13, 99, 100]) {
       env.R28_SLOT = String(slot);
+      env.R28_PARENT_SHA = env.R28_PARENT_IDENTITY = slot === 1 ? genesis : parent;
+      env.R28_PARENT_MANIFEST = slot === 1 ? '' : '718274';
+      env.R28_PARENT_MANIFEST_SHA = slot === 1 ? '' : 'a'.repeat(64);
       env.INPUT_NAME = `r210-${env.GITHUB_RUN_ID}-a1-s${String(slot).padStart(2,'0')}-outcome`;
       const record = {...f.record, schema:'bare-personal-210-checkpoint-v1', ordinal:slot,
         key:`bare-personal-210-${env.GITHUB_RUN_ID}-1-checkpoint-s${slot}`,
-        parent_sha:parent, parent_identity:parent};
+        parent_sha:env.R28_PARENT_SHA, parent_identity:env.R28_PARENT_IDENTITY};
       fs.writeFileSync(f.outcome, JSON.stringify(record));
       if (slot < 100) {
         assert.doesNotThrow(() => validateScope(env));
@@ -79,6 +99,42 @@ test('the generation selects the artifact name, key, schema and allowed checkpoi
       fs.writeFileSync(f.outcome, JSON.stringify({...record, key:f.record.key}));
       assert.throws(() => validateScope(env));
     }
+  } finally { f.close(); }
+});
+
+test('validate the admitted S1 replacement before build and on sealed and terminal relay attempts', () => {
+  const f = fixture();
+  try {
+    const env = {...personal(f), R28_PARENT_RUN:String(ORIGINAL.origin_run), R28_PARENT_MANIFEST:String(ORIGINAL.manifest_id),
+      R28_PARENT_MANIFEST_SHA:ORIGINAL.manifest_sha, R28_PARENT_SHA:'4e36b91f2013cc7b5b4462d50a8803c47fd584b2c1bc0a5b38d884500a3d44be',
+      R28_PARENT_IDENTITY:'37b1b6891434980de696de7bdc6f3df1e9f51897699c5c0fee6ac135de775889',
+      INPUT_NAME:`r210-${f.env.GITHUB_RUN_ID}-a1-s02-outcome`};
+    writeEvent(env, ORIGINAL);
+    fs.unlinkSync(f.outcome);
+    const ctx = validateWorker(env);
+    assert.equal(ctx.run, Number(env.GITHUB_RUN_ID));
+    assert.equal(ctx.ordinal, 2);
+    fs.writeFileSync(f.outcome, JSON.stringify({...f.record, ...ctx}));
+    assert.doesNotThrow(() => validateScope(env));
+    for (const change of [{R28_PARENT_RUN:''}, {R28_PARENT_RUN:'46833579484'}, {R28_PARENT_SHA:'0'.repeat(64)},
+      {R28_PARENT_IDENTITY:'0'.repeat(64)}, {R28_PARENT_MANIFEST:'821838672'}, {R28_PARENT_MANIFEST_SHA:'0'.repeat(64)},
+      {R28_COLLECTION_CLAIM:'821143151'}, {R28_COLLECTION_CLAIM:''}, {R28_SLOT:'3'}, {GITHUB_RUN_ATTEMPT:'2'}]) {
+      assert.throws(() => validateWorker({...env, ...change}));
+      assert.throws(() => validateScope({...env, ...change}));
+    }
+    for (const invalid of [null, {...ORIGINAL, manifest_id:ORIGINAL.manifest_id+1}]) {
+      writeEvent(env, invalid);
+      assert.throws(() => validateWorker(env));
+    }
+    writeEvent(env, ORIGINAL);
+    for (const reason of ['apk','failed']) {
+      fs.writeFileSync(f.outcome, JSON.stringify({...ctx,status:reason}));
+      assert.doesNotThrow(() => validateScope({...env, INPUT_PATH:f.outcome}));
+    }
+    const next = {...env, R28_SLOT:'3', R28_PARENT_RUN:'', R28_PARENT_MANIFEST:'7788',
+      R28_PARENT_MANIFEST_SHA:'4'.repeat(64), R28_PARENT_SHA:'5'.repeat(64), R28_PARENT_IDENTITY:'6'.repeat(64)};
+    assert.equal(validateWorker(next).ordinal, 3);
+    assert.throws(() => validateWorker({...next,R28_PARENT_RUN:env.R28_PARENT_RUN}));
   } finally { f.close(); }
 });
 

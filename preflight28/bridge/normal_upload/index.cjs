@@ -21,7 +21,7 @@ function regular(file, maxSize) {
   return info.size;
 }
 
-function validateScope(env) {
+function validateWorker(env) {
   const run = env.GITHUB_RUN_ID;
   const slot = Number(env.R28_SLOT);
   const personal210 = env.BARE_GENERATION === '2.0.10';
@@ -29,14 +29,29 @@ function validateScope(env) {
   requireCondition((personal210 && production210 && env.GITHUB_SHA === env.R28_HEAD_SHA &&
     env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_ACTOR === 'Areal-U' &&
     env.GITHUB_WORKFLOW_REF === env.GITHUB_REPOSITORY + '/.github/workflows/bare-checkpoint-transfer.yml@' + env.GITHUB_REF &&
-    !env.R28_PARENT_RUN && env.R209_RELAY_TRIAL !== 'true') ||
+    env.R209_RELAY_TRIAL !== 'true') ||
     (!env.BARE_GENERATION && env.GITHUB_REF === 'refs/heads/bare-coexist-v2.0.4'),
     'Unexpected workflow generation');
-  const maxCandidate = personal210 ? 99 : 12;
   requireCondition(env.GITHUB_REPOSITORY === 'Areal-U/bare-runner-disk-probe' &&
     env.GITHUB_JOB === 'compile-probe' && env.GITHUB_RUN_ATTEMPT === '1' &&
     /^[1-9]\d*$/.test(run) && Number.isSafeInteger(Number(run)) &&
     /^[1-9]\d?$/.test(env.R28_SLOT) && slot <= (personal210 ? 99 : 13), 'Unexpected originating worker or slot');
+  if (personal210) {
+    // Use exactly the compiler's dispatch, parent and owner-claim checks, including its admitted cross-run edge.
+    const raw = execFileSync('python3', ['-B', '-E', '-s', path.join(__dirname, 'worker_context.py')], {
+      env, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 15000, maxBuffer: 16384,
+    });
+    return JSON.parse(raw);
+  }
+  return null;
+}
+
+function validateScope(env) {
+  const worker = validateWorker(env);
+  const personal210 = worker !== null;
+  const run = env.GITHUB_RUN_ID;
+  const slot = Number(env.R28_SLOT);
+  const maxCandidate = personal210 ? 99 : 12;
   const name = `${personal210 ? 'r210' : 'r28'}-${run}-a1-s${String(slot).padStart(2, '0')}-outcome`;
   requireCondition(env.INPUT_NAME === name && env.INPUT_OVERWRITE === 'false' &&
     env['INPUT_RETENTION-DAYS'] === '1' && env['INPUT_COMPRESSION-LEVEL'] === '0' &&
@@ -45,18 +60,11 @@ function validateScope(env) {
   const outcome = path.join(base, 'outcome.json');
   regular(outcome, 64 * 1024);
   const receipt = JSON.parse(fs.readFileSync(outcome, 'utf8'));
-  const key = personal210 ? `bare-personal-210-${run}-1-checkpoint-s${slot}` :
-    `bare-coexist-204-${run}-1-checkpoint-production-s${slot}`;
-  requireCondition(receipt.run === Number(run) && receipt.attempt === 1 && receipt.ordinal === slot &&
-    receipt.schema === (personal210 ? 'bare-personal-210-checkpoint-v1' : 'bare-r28-checkpoint-private-v1') &&
-    receipt.key === key &&
-    receipt.producer_sha === env.R28_HEAD_SHA && /^[a-f0-9]{40}$/.test(receipt.producer_sha),
-    'Outcome is not bound to this run, slot and source');
-  if (personal210) {
-    requireCondition(receipt.parent_sha === env.R28_PARENT_SHA && /^[0-9a-f]{64}$/.test(receipt.parent_sha) &&
-      receipt.parent_identity === env.R28_PARENT_IDENTITY && /^[0-9a-f]{64}$/.test(receipt.parent_identity),
-      'Outcome does not match the admitted parent');
-  }
+  const expected = worker || {run: Number(run), attempt: 1, ordinal: slot, producer_sha: env.R28_HEAD_SHA,
+    schema: 'bare-r28-checkpoint-private-v1', key: `bare-coexist-204-${run}-1-checkpoint-production-s${slot}`};
+  requireCondition(/^[a-f0-9]{40}$/.test(receipt.producer_sha) &&
+    Object.entries(expected).every(([field, value]) => receipt[field] === value),
+    'Outcome is not bound to this run, slot, source and admitted parent');
   const paths = [outcome];
   if (receipt.status === 'candidate') {
     const sealed = path.join(base, 'checkpoint.cms');
@@ -155,6 +163,13 @@ async function invoke(bundle, env) {
 
 async function main() {
   const env = process.env;
+  if (process.argv.length === 3 && process.argv[2] === '--preflight') {
+    validateWorker(env);
+    checkedBundle(env.RUNNER_TEMP);
+    process.stdout.write('Verified the worker context and pinned artifact client before compiling.\n');
+    return;
+  }
+  requireCondition(process.argv.length === 2, 'Unknown uploader invocation');
   validateScope(env);
   const result = await invoke(checkedBundle(env.RUNNER_TEMP), env);
   let output = `upload-status=${result.status}\n`;
@@ -163,7 +178,7 @@ async function main() {
   process.stdout.write(`Pinned artifact client result: ${result.status}\n`);
 }
 
-module.exports = {checkedBundle, invoke, validateScope};
+module.exports = {checkedBundle, invoke, validateScope, validateWorker};
 if (require.main === module) {
   main().catch(() => {
     // Exception text can contain unchecked SDK input. Keep workflow commands private.
