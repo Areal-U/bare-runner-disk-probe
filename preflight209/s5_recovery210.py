@@ -37,7 +37,7 @@ PARTS = (
 )
 FRONTIER_BEFORE, REMAINING, INPUT_COUNT = 24133, 10696, 1269364
 SELECTOR = dict(origin_run=RUN, ordinal=ORDINAL, manifest_id=MANIFEST, manifest_sha=MANIFEST_SHA)
-REVIEW_REF = 'refs/heads/bare-personal-2.0.10-s5-review.1'
+REVIEW_REF = 'refs/heads/bare-personal-2.0.10-s5-review.2'
 JOB = cold.JOB
 STEP = 'Verify original S5 bytes and six anonymous routes'
 RETRY_AT = 1796277820
