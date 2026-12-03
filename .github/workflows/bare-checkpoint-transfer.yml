@@ -5,7 +5,7 @@ run-name: Bare Personal 2.0.10 ARM64 ${{ inputs.mode }}
     inputs:
       mode:
         type: choice
-        description: Build the APK, verify source inputs, or certify the saved S1
+        description: Build the APK, verify source inputs, or certify the saved S5
         options:
         - build-apk
         - verify-inputs
@@ -24,7 +24,7 @@ run-name: Bare Personal 2.0.10 ARM64 ${{ inputs.mode }}
         description: Production only. SHA-256 of the new owner ticket
         type: string
       resume:
-        description: Exact JSON selector for the preserved 2.0.10 S1, empty for cold production
+        description: Exact JSON selector for the preserved 2.0.10 S5, empty for cold production
         type: string
 permissions: {}
 concurrency:
@@ -34,6 +34,21 @@ env:
   BARE_GENERATION: 2.0.10
   R28_HEAD_SHA: ${{ github.sha }}
 jobs:
+  apk-qc-runtime:
+    if: ${{ inputs.mode == 'verify-checkpoint' }}
+    name: Verify APK acceptance on the production builder Python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Verify APK sealing and independent owner readback on the production builder Python
+      run: bash preflight209/verify_apk_runtime.sh
+
   checkpoint-privacy:
     if: ${{ inputs.mode == 'verify-checkpoint' || (inputs.mode == 'build-apk' && inputs.resume != '') }}
     name: Verify original private checkpoint receipt
@@ -54,7 +69,7 @@ jobs:
         persist-credentials: false
     - name: Stage the pinned private transfer client
       run: python3 preflight28/transport/prepare.py tools
-    - name: Verify original S1 bytes and four anonymous routes
+    - name: Verify original S5 bytes and six anonymous routes
       id: check
       env:
         GH_TOKEN: ${{ github.token }}
@@ -67,7 +82,7 @@ jobs:
         ((inputs.mode == 'build-apk' && inputs.resume == '' && needs.checkpoint-privacy.result == 'skipped') ||
         ((inputs.mode == 'build-apk' || inputs.mode == 'verify-checkpoint') && inputs.resume != '' &&
           needs.checkpoint-privacy.result == 'success')) }}
-    name: ${{ inputs.mode == 'verify-checkpoint' && 'Check the certified S1 and fixed build inputs' || 'Verify new generation and bind owner registration' }}
+    name: ${{ inputs.mode == 'verify-checkpoint' && 'Check the certified S5 and fixed build inputs' || 'Verify new generation and bind owner registration' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -101,7 +116,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         R210_RECOVERY_RECEIPT: ${{ needs.checkpoint-privacy.outputs.receipt }}
       run: python3 preflight209/campaign.py start
-    - name: Check out the pinned uploader for the resumed S2 transfer test
+    - name: Check out the pinned uploader for the resumed S6 transfer test
       if: ${{ inputs.mode == 'verify-checkpoint' }}
       uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       with:
@@ -109,7 +124,7 @@ jobs:
         ref: cf430e030ddbb5b0abf93d22962f4752f3646cd9
         path: sdk-upload
         persist-credentials: false
-    - name: Check out the pinned downloader for the resumed S2 transfer test
+    - name: Check out the pinned downloader for the resumed S6 transfer test
       if: ${{ inputs.mode == 'verify-checkpoint' }}
       uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       with:
@@ -121,7 +136,7 @@ jobs:
       if: ${{ inputs.mode == 'verify-checkpoint' }}
       id: upload_node
       uses: ./.github/actions/checkpoint-node
-    - name: Verify sealed S2 transfer and independent recovery with pinned clients
+    - name: Verify sealed S6 transfer and independent recovery with pinned clients
       if: ${{ inputs.mode == 'verify-checkpoint' }}
       timeout-minutes: 5
       env:
@@ -138,7 +153,7 @@ jobs:
         for tool in age age-keygen zstd; do command -v "$tool" >/dev/null; done
         test -x "$CHECKPOINT_NODE"
         "$CHECKPOINT_NODE" --version
-        python3 -m unittest -v test_sdk_transport.WorkflowTransport.test_resumed_s2_candidate_outcome
+        python3 -m unittest -v test_sdk_transport.WorkflowTransport.test_resumed_s6_candidate_outcome
     - name: Bind the independently registered private destination
       if: ${{ inputs.mode == 'build-apk' }}
       env:
