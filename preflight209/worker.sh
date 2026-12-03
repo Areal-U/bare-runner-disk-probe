@@ -68,6 +68,18 @@ if [[ $verify_source == true ]]; then
   echo "receipt_sha=$output_sha" >> "$GITHUB_OUTPUT"
   exit 0
 fi
+# Both checks use the same container, Python, Java, pinned SDK and age binary.
+apk_python() {
+  "${ctx[@]}" chromium-builder bash -euc '
+    export JAVA_HOME="$PWD/third_party/jdk/current"
+    export PATH="/exchange:$JAVA_HOME/bin:$PATH"
+    exec python3 "$@"
+  ' bash "$@"
+}
+sdk=third_party/android_sdk/public/build-tools/37.0.0
+if [[ ${R28_PARENT_RUN:-} == 46917388059 && $R28_SLOT == 6 ]]; then
+  apk_python /exchange/r209/qc_runtime.py "$sdk" chrome/browser/resources/bare/ublock_origin.crx
+fi
 # Both VMs' actual hosted starts bound the tail. Never take packing, upload
 # retry, acquisition or independent full readback minutes for compilation.
 end=$(( R209_SENDER_UNTIL - 45*60 - R209_FALLBACK_SECONDS ))
@@ -99,12 +111,9 @@ case "$(cat "$stage/kind")" in
     python3 preflight28/bridge/normal.py seal "$stage/next.tar.zst" --identity "$id" --proof-sha "$id"
     ;;
   apk)
-    "${ctx[@]}" chromium-builder bash -euc '
-      export JAVA_HOME="$PWD/third_party/jdk/current" PATH="/exchange:$PWD/third_party/jdk/current/bin:$PATH"
-      sdk=third_party/android_sdk/public/build-tools/37.0.0
-      python3 /exchange/r209/owner_apk.py seal --apk out/Bare/apks/ChromePublic.apk --report /exchange/slot209/trial.json \
-          --sdk "$sdk" --run "$GITHUB_RUN_ID" --head "$R28_HEAD_SHA" --slot "$R28_SLOT" \
-          --parent "$R28_PARENT_SHA" --claim "$R28_COLLECTION_CLAIM" --out /exchange/slot209/owner'
+    apk_python /exchange/r209/owner_apk.py seal --apk out/Bare/apks/ChromePublic.apk --report /exchange/slot209/trial.json \
+      --sdk "$sdk" --run "$GITHUB_RUN_ID" --head "$R28_HEAD_SHA" --slot "$R28_SLOT" \
+      --parent "$R28_PARENT_SHA" --claim "$R28_COLLECTION_CLAIM" --out /exchange/slot209/owner
     bash "$repo/preflight209/transfer_access.sh" sealed
     ;;
   *) exit 1 ;;

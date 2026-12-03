@@ -7,8 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preflight28/bridge'))
 import bridge
-import recovery210 as recovery
-import retry210
+import s5_recovery210 as recovery
 from checkpoint209 import digest, require, valid_hex
 
 REFS = {
@@ -38,34 +37,36 @@ def dispatch(env, event):
     if env.get('R209_RESUME'):
         require(recovery.selector(env['R209_RESUME']) == resume, 'Different event and job continuation')
     if resume:
-        require(mode in ('build-apk', 'verify-checkpoint') and env['GITHUB_SHA'] not in (recovery.HEAD, retry210.HEAD) and
-                env.get('GITHUB_RUN_ID') not in (str(recovery.RUN), str(retry210.RUN)), 'Invalid S1 recovery dispatch')
+        require(mode in ('build-apk', 'verify-checkpoint') and env['GITHUB_SHA'] not in recovery.HEADS and
+                env.get('GITHUB_RUN_ID') not in tuple(map(str,recovery.ORIGINS)), 'Invalid S5 recovery dispatch')
         if env.get('R28_SLOT'):
-            require(re.fullmatch(r'[1-9][0-9]?', env['R28_SLOT']) and int(env['R28_SLOT']) >= 2,
-                    'The S1 continuation cannot recalculate slot one')
+            require(re.fullmatch(r'[1-9][0-9]?', env['R28_SLOT']) and int(env['R28_SLOT']) >= recovery.ORDINAL+1,
+                    'The S5 continuation must start after the retained slot')
     parent = env.get('R28_PARENT_RUN')
     require(not parent or (resume and mode == 'build-apk' and parent == str(recovery.RUN) and
-            env.get('R28_SLOT') == '2'), 'Unexpected cross-run checkpoint')
+            env.get('R28_SLOT') == str(recovery.ORDINAL+1)), 'Unexpected cross-run checkpoint')
     if mode == 'verify-inputs':
         require(not any(inputs.get(k) for k in ('resume', 'ticket_id', 'ticket_sha', 'owner_alias_sha')),
                 'Source verification cannot consume an owner reservation or external checkpoint')
     if mode == 'verify-checkpoint':
         require(resume and re.fullmatch('[0-9a-f]{64}', inputs.get('owner_alias_sha') or '') and
                 not any(inputs.get(k) for k in ('ticket_id', 'ticket_sha', 'preflight_run_id')),
-                'Private checkpoint verification requires the S1 selector and one owner Draft commitment')
+                'Private checkpoint verification requires the S5 selector and one owner Draft commitment')
     return mode
 
 
 def start():
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
-    dispatch(os.environ, event)
+    mode = dispatch(os.environ, event)
+    resume = recovery.selector(event['inputs'].get('resume'))
+    require(mode == 'verify-inputs' or resume, 'This production revision starts only from the retained S5')
     genesis = digest(Path(__file__).with_name('upstream-lock.json'))
-    if recovery.selector(event['inputs'].get('resume')):
+    if resume:
         import recovery210_receipt
-        require(genesis == recovery.GENESIS, 'Recovery inputs differ from the S1 origin')
+        require(genesis == recovery.GENESIS, 'Recovery inputs differ from the S5 origin')
         recovery.compatible_checkout(os.environ['GITHUB_SHA'])
         manifest = recovery210_receipt.accept(bridge.auth_api(), os.environ.get('R210_RECOVERY_RECEIPT', ''))
-        bridge.output(genesis=genesis, ordinal=2, parent=manifest['sha256'], parent_identity=manifest['identity'],
+        bridge.output(genesis=genesis, ordinal=recovery.ORDINAL+1, parent=manifest['sha256'], parent_identity=manifest['identity'],
                       origin=recovery.RUN, manifest=recovery.MANIFEST, manifest_sha=recovery.MANIFEST_SHA)
         return
     bridge.output(genesis=genesis, ordinal=1, parent=genesis, parent_identity=genesis,

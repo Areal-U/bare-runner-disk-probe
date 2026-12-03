@@ -16,10 +16,12 @@ class ReviewedDispatch(unittest.TestCase):
                         conclusion='success')
         base = dict(run_id=self.run_id, run_attempt=1, head_sha=self.head, status='completed')
         names = sorted(review.CHECKPOINT_JOBS)
-        self.jobs = dict(total_count=3, jobs=[dict(base, id=i, name=name, conclusion=result)
-                         for i, (name, result) in enumerate([(names[0], 'success'), (names[1], 'success'),
-                                                             ('slot01', 'skipped')], 1)])
-        self.check = next(job for job in self.jobs['jobs'] if job['name'] == 'Check the certified S1 and fixed build inputs')
+        self.jobs = dict(total_count=len(names)+1, jobs=[
+            dict(base, id=i, name=name, conclusion='success') for i,name in enumerate(names,1)])
+        self.jobs['jobs'].append(dict(base,id=10,name='slot01',conclusion='skipped'))
+        self.qc = next(job for job in self.jobs['jobs'] if job['name'] == review.QC_JOB)
+        self.qc['steps'] = [dict(name=review.QC_STEP, status='completed', conclusion='success')]
+        self.check = next(job for job in self.jobs['jobs'] if job['name'] == 'Check the certified S5 and fixed build inputs')
         self.check['steps'] = [dict(name=review.TRANSPORT_REVIEW, status='completed', conclusion='success')]
 
     def verify(self):
@@ -32,9 +34,14 @@ class ReviewedDispatch(unittest.TestCase):
     def test_successful_review_and_only_skipped_optional_jobs(self):
         self.verify()
 
+    def test_missing_physical_qc_step_cannot_certify_build(self):
+        self.qc['steps'] = []
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_skipped_transport_does_not_certify_a_recovery_review(self):
         self.check['steps'][0]['conclusion'] = 'skipped'
-        with self.assertRaisesRegex(ValueError, 'transfer was not verified'):
+        with self.assertRaisesRegex(ValueError, 'Missing physical transport'):
             self.verify()
 
     def test_skipped_or_duplicate_evidence_cannot_authorize_production(self):

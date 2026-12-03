@@ -36,7 +36,7 @@ class InputLeaseScope(unittest.TestCase):
     def test_cold(self):
         env = self.select()
         self.assertEqual(lease.scope('build-apk',env)['parent_sha'],self.genesis)
-        for key,value in dict(R28_PARENT_RUN='46480377137', R28_SLOT='2', R28_PARENT_MANIFEST='816113320',
+        for key,value in dict(R28_PARENT_RUN='46480377137', R28_SLOT='6', R28_PARENT_MANIFEST='816113320',
                               R28_PARENT_MANIFEST_SHA='1'*64, R28_PARENT_SHA='1'*64, R28_PARENT_IDENTITY='2'*64,
                               GITHUB_RUN_ATTEMPT='2', BARE_GENERATION='2.0.9', GITHUB_SHA='1'*40,
                               R28_HEAD_SHA='2'*40, GITHUB_ACTOR='other', GITHUB_REF='refs/heads/main',
@@ -48,7 +48,7 @@ class InputLeaseScope(unittest.TestCase):
 
     def test_later_slot(self):
         env=self.select()
-        env.update(R28_SLOT='2', R28_PARENT_MANIFEST='1234', R28_PARENT_MANIFEST_SHA='1'*64,
+        env.update(R28_SLOT='6', R28_PARENT_MANIFEST='1234', R28_PARENT_MANIFEST_SHA='1'*64,
                    R28_PARENT_SHA='2'*64, R28_PARENT_IDENTITY='3'*64)
         self.assertEqual(lease.scope('build-apk',env)['parent_manifest'],1234)
         for key,value in dict(R28_SLOT='100',R28_PARENT_MANIFEST='0',R28_PARENT_MANIFEST_SHA='',
@@ -56,12 +56,12 @@ class InputLeaseScope(unittest.TestCase):
             with self.subTest(key=key),self.assertRaises(ValueError):
                 lease.scope('build-apk',{**env,key:value})
 
-    def test_scoped_reads_for_original_s1_and_its_same_run_successor(self):
-        import recovery210 as pin
+    def test_scoped_reads_for_retained_s5_and_its_same_run_successor(self):
+        import s5_recovery210 as pin
         self.head = '5'*40
         self.enterContext(patch.object(lease.subprocess, 'check_output', return_value=self.head+'\n'))
         env = self.select(resume=json.dumps(pin.SELECTOR))
-        env.update(R28_SLOT='2', R28_PARENT_RUN=str(pin.RUN), R28_PARENT_SHA=pin.SHA,
+        env.update(R28_SLOT='6', R28_PARENT_RUN=str(pin.RUN), R28_PARENT_SHA=pin.SHA,
                    R28_PARENT_IDENTITY=pin.IDENTITY, R28_PARENT_MANIFEST=str(pin.MANIFEST),
                    R28_PARENT_MANIFEST_SHA=pin.MANIFEST_SHA, R28_COLLECTION_CLAIM='555')
         self.assertEqual(lease.scope('build-apk', env)['parent_manifest'], pin.MANIFEST)
@@ -71,7 +71,7 @@ class InputLeaseScope(unittest.TestCase):
                                GITHUB_RUN_ID=str(pin.RUN)).items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 lease.scope('build-apk', {**env, key:value})
-        later = {**env, 'R28_SLOT':'3', 'R28_PARENT_RUN':'', 'R28_PARENT_MANIFEST':'789',
+        later = {**env, 'R28_SLOT':'7', 'R28_PARENT_RUN':'', 'R28_PARENT_MANIFEST':'789',
                  'R28_PARENT_MANIFEST_SHA':'1'*64, 'R28_PARENT_SHA':'2'*64, 'R28_PARENT_IDENTITY':'3'*64}
         self.assertEqual(lease.scope('build-apk', later)['parent_manifest'], 789)
         with self.assertRaises(ValueError):

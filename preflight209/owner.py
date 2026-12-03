@@ -16,6 +16,7 @@ from admission import PagedOwnerDraft, RELEASE_ID, REPO, REPO_ID, admit, encode,
 import storage_admission as storage
 import recovery210 as recovery
 import retry210
+import s5_recovery210 as s5
 
 BRANCH = 'bare-coexist-v2.0.10'
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
@@ -62,10 +63,11 @@ def doc(api, release, name, aid, digest, created, *, producer_claim=False):
     # The binder writes the origin claim with GITHUB_TOKEN. Owner-authored
     # tickets and ACKs use the independent personal identity.
     uploader = row['uploader']
-    from_ci = producer_claim and name in (CLAIM, claim_name(recovery.SELECTOR, head=retry210.HEAD), claim_name(recovery.SELECTOR)) and (uploader.get('login'), uploader.get('id')) == (
-        'github-actions[bot]', 41898282)
+    from_ci = producer_claim and name in (CLAIM, claim_name(recovery.SELECTOR, head=retry210.HEAD),
+                                         claim_name(recovery.SELECTOR), claim_name(s5.SELECTOR)) and (
+        uploader.get('login'), uploader.get('id')) == ('github-actions[bot]', 41898282)
     require(type(row['id']) is int and row['id'] > 0 and (aid == 'lookup' or aid == row['id']) and type(row['size']) is int and 0 < row['size'] <= 16 * 1024 and
-            (owner_account(uploader) or from_ci) and instant(row['created_at']) <= created,
+            (from_ci if producer_claim else owner_account(uploader)) and instant(row['created_at']) <= created,
             'Wrong owner document, source or timing')
     aid = row['id']  # Resolved service ID is persisted in the immutable claim, including name+digest selection.
     api.asset_info(release, name, row['size'], digest, aid)
@@ -88,16 +90,48 @@ def validate_identity(env, event, run, head):
 
 
 def resume_input(event):
-    return recovery.selector(event['inputs'].get('resume'))
+    return s5.selector(event['inputs'].get('resume'))
+
+
+def claim_source(resume, head):
+    if encode(resume) == encode(s5.SELECTOR):
+        return s5.RUN
+    require(encode(resume) == encode(recovery.SELECTOR), 'Unknown external checkpoint')
+    return retry210.claim_source(head)
 
 
 def ticket_name(head, resume):
-    suffix = f'-after-{retry210.claim_source(head)}' if resume else ''
+    suffix = f'-after-{claim_source(resume, head)}' if resume else ''
     return f'{CAMPAIGN}-{head}{suffix}-ticket.json'
 
 
 def claim_name(resume, *, head=None):
-    return f'{CAMPAIGN}-after-{retry210.claim_source(head)}-claim.json' if resume else CLAIM
+    return f'{CAMPAIGN}-after-{claim_source(resume, head)}-claim.json' if resume else CLAIM
+
+
+def claim_lineage(resume, head):
+    if resume is None:
+        return {}
+    if claim_source(resume, head) == s5.RUN:
+        require(head not in s5.HEADS, 'A historical production head cannot consume S5')
+        return dict(resume=resume, prior_claim_asset_id=s5.CLAIM, prior_claim_sha=s5.CLAIM_SHA)
+    fields = dict(resume=resume, **recovery.PARENT_CLAIM_FIELDS)
+    if head != retry210.HEAD:
+        fields['replaces'] = retry210.PROOF
+    return fields
+
+
+def check_scope(resume, head, *records):
+    require(all(encode(r.get('resume')) == encode(resume) for r in records),
+            'Different owner registration checkpoint')
+    if resume and claim_source(resume, head) == s5.RUN:
+        lineage = claim_lineage(resume, head)
+        for record in records:
+            prior = {k:record[k] for k in ('prior_claim_asset_id','prior_claim_sha') if k in record}
+            require('replaces' not in record, 'S5 recovery contains an obsolete replacement field')
+            require(not prior or encode(dict(resume=resume, **prior)) == encode(lineage), 'Wrong S5 predecessor claim')
+    else:
+        retry210.check_scope(resume, head, *records)
 
 
 def holder_fields(head, genesis, rid, ticket_id, ticket_sha, ack_id, ack_sha, nonce):
@@ -118,13 +152,12 @@ def validate_route(ticket, ack, *, head, genesis, created, now, resume, terminal
             'Owner registration does not bind the fixed production head, inputs, product and free storage policy')
     require('resume' in ticket and 'resume' in ack and ticket['resume'] == ack['resume'] == resume,
             'Different continuation or an old claim used as a production origin')
-    require(resume is None or (recovery.encode(resume) == recovery.encode(recovery.SELECTOR) and
-            head != recovery.HEAD and genesis == recovery.GENESIS),
-            'A new head and the frozen S1 checkpoint are required')
-    if resume:
-        require(all(recovery.encode(doc.get('resume')) == recovery.encode(resume) for doc in (ticket, ack)),
-                'Ambiguous continuation in the owner registration')
-    retry210.check_scope(resume, head, ticket, ack)
+    require(resume is None or (head != recovery.HEAD and genesis == recovery.GENESIS),
+            'Wrong producer or build genesis for a checkpoint continuation')
+    check_scope(resume, head, ticket, ack)
+    if resume and claim_source(resume, head) == s5.RUN:
+        from s5_owner210 import fixed_terms
+        fixed_terms(ticket, ack)
     fields = ('destinations', 'registration_nonce', 'owner_receiver_work', 'pickup_mode',
               'pickup_reserve_seconds', 'expires_at', 'storage_valid_until')
     require(pick(ticket, fields) == pick(ack, fields), 'Independent owner acknowledgement or destination differs')
@@ -156,7 +189,7 @@ def bind(api, env, event, ticket_id, ticket_sha, genesis, *, verify_only=False, 
     created = instant(run['created_at'])
     resume = resume_input(event)
     if resume:
-        require(head not in (recovery.HEAD, retry210.HEAD) and rid not in (recovery.RUN, retry210.RUN),
+        require(head not in s5.HEADS and rid not in s5.ORIGINS,
                 'Historical runs cannot create or read the replacement claim')
     release = api.draft(RELEASE_ID)
     ticket_id, ticket = doc(api, release, ticket_name(head, resume), ticket_id, ticket_sha, created)
@@ -193,27 +226,24 @@ def bind(api, env, event, ticket_id, ticket_sha, genesis, *, verify_only=False, 
                 print(f'Owner admission read {index+1}: {error}; requiring a new full inventory', flush=True)
 
     holder = holder_fields(head, genesis, rid, ticket_id, ticket_sha, ack_id, ack_sha, nonce)
-    if resume:
-        # Admission proves absence of other recoverable work before claiming it.
-        # A lease instead rereads this run's exact canonical claim below.
-        if not verify_only:
-            prior = recovery.physical_origin(api)
-            require(rid != recovery.RUN and instant(prior['updated_at']) <= created,
-                    'Successor did not start after the original stopped')
-            original, _, _ = recovery.origin_owner(api, release, prior)
-            require(ticket_id != recovery.TICKET and ack_id != recovery.ACK and
-                    nonce != original['registration_nonce'], 'Continuation reuses the prior owner registration')
-            spent_run, spent_ticket = retry210.check_replacement(api, release, now=clock())
-            closed = instant(spent_run['updated_at'])
-            new_assets = [row for row in release['assets'] if row['id'] in (ticket_id, ack_id)]
-            require(len(new_assets) == 2 and all(closed <= instant(row['created_at']) <= created for row in new_assets) and
-                    closed <= instant(ack['observed_at']) and
-                    ticket_id != retry210.TICKET and ack_id != retry210.ACK and
-                    nonce != spent_ticket['registration_nonce'],
-                    'Replacement must be registered after closure with a fresh ticket, ACK and nonce')
-        holder.update(resume=resume, **recovery.PARENT_CLAIM_FIELDS, replaces=retry210.PROOF)
+    holder.update(claim_lineage(resume, head))
+
+    def before_write():
+        if resume:
+            from s5_owner210 import before_claim
+            before_claim(api, api.draft(RELEASE_ID), ticket, ack, ticket_id, ticket_sha, ack_id, created)
+        window()
+
     window()
-    claim = admit('recover' if verify_only else 'compute', holder, api, name=claim_name(resume, head=head), before_write=window)
+    claim = admit('recover' if verify_only else 'compute', holder, api, name=claim_name(resume, head=head),
+                  before_write=before_write)
+    if resume:
+        row = api.metadata(f'{api.BASE}/releases/assets/{claim}')
+        raw = encode(holder)
+        require((row['id'], row['name'], row['state'], row['size'], row['digest']) ==
+                (claim, claim_name(resume, head=head), 'uploaded', len(raw), 'sha256:'+sha(raw)) and
+                (row['uploader']['login'],row['uploader']['id']) == ('github-actions[bot]',41898282) and
+                created <= instant(row['created_at']) <= clock(), 'The immutable claim is not from this CI run')
     window()
     return dict(claim=claim, claim_asset_id=claim, latest_start=latest, storage_ceiling=ceiling,
                 storage_until=until, draft_id=RELEASE_ID, ticket_asset_id=ticket_id, collector_ack_asset_id=ack_id)

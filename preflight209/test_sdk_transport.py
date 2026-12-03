@@ -22,7 +22,7 @@ from xml.etree import ElementTree
 import zipfile
 
 import test_outcome_transport as producer
-import recovery210 as prior
+import s5_recovery210 as prior
 
 REPO = Path(__file__).resolve().parents[1]
 SHIM = REPO / 'preflight28/bridge/normal_upload/index.cjs'
@@ -203,10 +203,10 @@ class WorkflowTransport(unittest.TestCase):
         self.roundtrip(True)
 
     @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'), 'requires disposable age keys')
-    def test_resumed_s2_candidate_outcome(self):
-        # Keep the real S1 selector used by the failed worker. The synthetic
+    def test_resumed_s6_candidate_outcome(self):
+        # Keep the real S5 selector used by the failed worker. The synthetic
         # successor and disposable keys never address a live owner reservation.
-        recovered = dict(R28_SLOT='2', R28_PARENT_RUN=str(prior.RUN),
+        recovered = dict(R28_SLOT='6', R28_PARENT_RUN=str(prior.RUN),
                          R28_PARENT_MANIFEST=str(prior.MANIFEST), R28_PARENT_MANIFEST_SHA=prior.MANIFEST_SHA,
                          R28_PARENT_SHA=prior.SHA, R28_PARENT_IDENTITY=prior.IDENTITY)
         event_file = Path(self.env['GITHUB_EVENT_PATH'])
@@ -218,5 +218,5 @@ class WorkflowTransport(unittest.TestCase):
         self.source.command('names')
         names = dict(line.split('=', 1) for line in self.out.read_text().splitlines())
         self.source.name = self.service.name = names['outcome_name']
-        self.assertEqual(self.source.name, 'r210-17-a1-s02-outcome')
+        self.assertEqual(self.source.name, 'r210-17-a1-s06-outcome')
         self.roundtrip(True)

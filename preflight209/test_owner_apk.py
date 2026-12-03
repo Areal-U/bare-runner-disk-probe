@@ -1,6 +1,6 @@
 """Small schema/source controls; optional real APK/ELF/SDK and isolated age/signing replay."""
 import argparse
-from contextlib import redirect_stderr
+from contextlib import ExitStack, redirect_stderr
 import io
 import json
 import hashlib
@@ -19,14 +19,15 @@ import receive_owner_zip as pickup
 import receive_owner_draft as draft
 import recovery210 as prior
 import retry210 as consumed
+import s5_recovery210 as s5
 
 
 def context(**updates):
-    data = dict(run=71231, slot=2, claim=7481, parent=prior.SHA, head='d'*40)
+    data = dict(run=71231, slot=6, claim=7481, parent=s5.SHA, head='d'*40)
     return argparse.Namespace(**dict(data, **updates))
 
 
-def report(path, slot=2):
+def report(path, slot=6):
     return dict(format='bare-apk-trial', version=1, phase='restore' if slot != 1 else 'seed',
                 target='chrome_public_apk', build_dir='out/Bare', reason='completed', returncode=0,
                 artifact_ready=True, forced_kill=False, failed_step_count=0, failed_steps=[], container_quiescence_verified=True,
@@ -40,7 +41,7 @@ def api_source(d, sealed, owner_args, extra=False):
              path=owner.WORKFLOW,event='workflow_dispatch',actor=owner.OWNER,
              repository={'id':owner.REPO_ID},head_repository={'id':owner.REPO_ID})
     job=dict(id=881,run_id=ctx['run'],run_attempt=1,head_sha=ctx['producer_sha'],head_branch=owner.BRANCH,
-             name='slot01 / Compile APK slot 2',steps=[dict(name=pickup.STEP,conclusion='success',
+             name=f"slot01 / Compile APK slot {ctx['ordinal']}",steps=[dict(name=pickup.STEP,conclusion='success',
              started_at='2026-12-01T00:01:10Z',completed_at='2026-12-01T00:01:17Z')],completed_at=None)
     arch=d/'provider.zip'
     with zipfile.ZipFile(arch,'w') as z:
@@ -85,8 +86,8 @@ def draft_source(d, sealed, owner_args):
     save('run.json',dict(id=ctx['run'],run_attempt=1,head_sha=ctx['producer_sha'],head_branch=owner.BRANCH,
          path=owner.WORKFLOW,event='workflow_dispatch',actor=owner.OWNER,
          repository=dict(id=owner.REPO_ID),head_repository=dict(id=owner.REPO_ID)))
-    save('worker.json',job('Compile APK slot 2',455,draft.WORKER_STEP))
-    recover=job('Recover original encrypted cache slot 2',345,draft.RECOVERY_STEP);save('recovery.json',recover)
+    save('worker.json',job(f"Compile APK slot {ctx['ordinal']}",455,draft.WORKER_STEP))
+    recover=job(f"Recover original encrypted cache slot {ctx['ordinal']}",345,draft.RECOVERY_STEP);save('recovery.json',recover)
     (d/'worker.log').write_text(testtime+' R209_ENCRYPTED_CACHE 4433 '+key+' '+b['sha256']+'\n')
     log=testtime+' R209_PRIVATE_TERMINAL '+json.dumps(out)+'\n';(d/'recovery.log').write_text(log)
     rows=[dict(id=r['id'],name=r['name'],size=r['bytes'],digest='sha256:'+r['sha256'],state='uploaded') for r in (a,b,c)]
@@ -102,84 +103,59 @@ class Admission(unittest.TestCase):
     def test_owner_entries_reject_changed_successor_ticket_or_original_claim(self):
         from test_owner import Service
         service = Service()
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         args = context(ticket=root/'ticket.json', ledger=root/'ledger.json')
         ctx = qc.origin(args)
-        ticket = dict(service.ticket, head=args.head, resume=prior.SELECTOR, genesis=prior.GENESIS,
-                      replaces=consumed.PROOF)
-        # Indentation is intentional: verify the independently acquired original bytes, not a reserialization.
+        ticket = dict(service.ticket, head=args.head, resume=s5.SELECTOR, genesis=prior.GENESIS)
         raw = json.dumps(ticket, indent=2).encode()
         args.ticket.write_bytes(raw)
-        registered = dict(name=owner.ticket_name(args.head, prior.SELECTOR), sha256=qc.sha(args.ticket),
+        registered = dict(name=owner.ticket_name(args.head, s5.SELECTOR), sha256=qc.sha(args.ticket),
                           size_bytes=len(raw), full_owner_readback=True)
         ledger = {k: ticket[k] for k in ('version_name','version_code','abi','package','recipient',
-                                          'final_certificate_sha256','registration_nonce','genesis','owner_receiver_work',
-                                          'resume','replaces')}
+                                          'final_certificate_sha256','registration_nonce','genesis','owner_receiver_work','resume')}
         ledger.update(schema='bare-personal-210-owner-ledger-v1', upstream_commit=qc.BARE, account_id='personal',
                       production_head=args.head, run=args.run, attempt=1, claim=args.claim, ticket=registered,
-                      prior_claim_asset_id=prior.CLAIM, prior_claim_sha=prior.CLAIM_SHA,
+                      prior_claim_asset_id=s5.CLAIM, prior_claim_sha=s5.CLAIM_SHA,
                       activation={'mode': owner.PICKUP_MODE}, terminal={k:ctx[k] for k in ('attempt','ordinal','accepted_parent')},
                       owner_apk=dict(name='Bare-Personal-2.0.10-arm64-v8a.apk', library_file_id=service.dest['apk'], version=0),
                       owner_ciphertext=dict(name=qc.CIPHER, library_file_id=service.dest['cipher'], version=0))
-        self.enterContext(patch.object(owner, 'DESTINATION_HASH', owner.sha(owner.encode(service.dest))))
-        self.enterContext(patch.object(owner, 'OWNER_WORK_SHA', owner.sha(ticket['owner_receiver_work'].encode())))
+        stack.enter_context(patch.object(owner, 'DESTINATION_HASH', owner.sha(owner.encode(service.dest))))
+        stack.enter_context(patch.object(owner, 'OWNER_WORK_SHA', owner.sha(ticket['owner_receiver_work'].encode())))
         self.assertEqual(qc.route(args.ticket, ledger, ctx)['owner_destination_id'], service.dest['apk'])
         entries = (pickup.take, draft.take, qc.check_private_cipher, qc.open_private, qc.check_pair, qc.check_published)
-        for change, content in [(dict(prior_claim_asset_id=prior.CLAIM+1), raw), (dict(prior_claim_sha='0'*64), raw),
-                                (dict(resume=dict(prior.SELECTOR, manifest_id=9)), raw), ({}, raw+b'\n')]:
+        for change, content in [(dict(prior_claim_asset_id=prior.CLAIM), raw), (dict(prior_claim_sha=consumed.CLAIM_SHA), raw),
+                                (dict(resume=dict(s5.SELECTOR, ordinal=True)), raw), (dict(replaces=consumed.PROOF), raw),
+                                (dict(resume=prior.SELECTOR), raw), ({}, raw+b'\n')]:
             args.ledger.write_bytes(qc.encode(ledger | change))
             args.ticket.write_bytes(content)
             for entry in entries:
                 with self.subTest(entry=entry.__module__+'.'+entry.__name__, change=change), self.assertRaises(ValueError):
                     entry(args)
-        without = {k:v for k,v in ticket.items() if k != 'replaces'}
-        bad_proofs = [dict(consumed.PROOF, attempt=True), dict(consumed.PROOF, claim_sha256=prior.CLAIM_SHA),
-                      dict(consumed.PROOF, run=prior.RUN), dict(consumed.PROOF, claim_asset_id=prior.CLAIM)]
-        missing_ledger = {k:v for k,v in ledger.items() if k != 'replaces'}
-        cases = [(ticket, missing_ledger), (without, ledger), (without, missing_ledger)]
-        for bad_proof in bad_proofs:
-            bad_ticket = dict(ticket, replaces=bad_proof)
-            bad_ledger = dict(ledger, replaces=bad_proof)
-            cases.extend(((ticket, bad_ledger), (bad_ticket, ledger), (bad_ticket, bad_ledger)))
-        for supplied_ticket, supplied_ledger in cases:
-            args.ticket.write_bytes(qc.encode(supplied_ticket))
-            registered_altered = dict(registered, sha256=qc.sha(args.ticket), size_bytes=args.ticket.stat().st_size)
-            # Register the altered bytes too: the independent predecessor check must still fail.
-            args.ledger.write_bytes(qc.encode(dict(supplied_ledger, ticket=registered_altered)))
-            for entry in entries:
-                with self.subTest(entry=entry, ticket=supplied_ticket.get('replaces'),
-                                  ledger=supplied_ledger.get('replaces')), self.assertRaisesRegex(ValueError, 'consumed'):
-                    entry(args)
         args.ticket.write_bytes(raw)
-        for change in [dict(claim=prior.CLAIM), dict(producer_sha=prior.HEAD), dict(run=prior.RUN),
-                       dict(ordinal=1), dict(accepted_parent='7'*64)]:
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                qc.route(args.ticket, ledger, ctx | change)
-        for stale in (dict(claim=consumed.CLAIM), dict(run=consumed.RUN)):
-            with self.subTest(stale=stale), self.assertRaisesRegex(ValueError, 'own physical run and claim'):
-                qc.route(args.ticket, ledger | stale, ctx | stale)
-        cold = qc.origin(context(run=prior.RUN, head=prior.HEAD, claim=prior.CLAIM, slot=1, parent=prior.GENESIS))
-        history = dict(without, head=consumed.HEAD)
-        historical = qc.origin(context(head=consumed.HEAD, run=consumed.RUN, claim=consumed.CLAIM))
-        args.ticket.write_bytes(qc.encode(history))
-        hist_source = dict(registered, name=owner.ticket_name(consumed.HEAD, prior.SELECTOR),
+        for field, values in [('run', s5.ORIGINS), ('claim', s5.CLAIMS), ('producer_sha', s5.HEADS),
+                              ('ordinal', (1,5)), ('accepted_parent', (prior.SHA,))]:
+            for value in values:
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    qc.route(args.ticket, ledger | {field:value}, ctx | {field:value})
+        for producer, selector, extras in ((prior,None,{}),(consumed,prior.SELECTOR,{}),(s5,prior.SELECTOR,dict(replaces=consumed.PROOF))):
+            historic = qc.origin(context(run=producer.RUN, head=producer.HEAD, claim=producer.CLAIM,
+                                         slot=2 if selector else 1, parent=prior.SHA if selector else prior.GENESIS))
+            args.ticket.write_bytes(qc.encode(dict(ticket, head=producer.HEAD, resume=selector, **extras)))
+            receipt = dict(registered, name=owner.ticket_name(producer.HEAD,selector),
                            size_bytes=args.ticket.stat().st_size, sha256=qc.sha(args.ticket))
-        old_ledger = dict(ledger, production_head=consumed.HEAD, run=consumed.RUN, claim=consumed.CLAIM, ticket=hist_source)
-        del old_ledger['replaces']
-        with patch.object(consumed, 'TICKET_SHA', hist_source['sha256']):
-            self.assertEqual(qc.route(args.ticket, old_ledger, historical)['owner_destination_id'], service.dest['apk'])
-            with self.assertRaisesRegex(ValueError, 'historical S2 run'):
-                qc.route(args.ticket, dict(old_ledger, run=args.run), dict(historical, run=args.run))
-        args.ticket.write_bytes(qc.encode(dict(without, resume=None, head=prior.HEAD)))
-        cold_source = dict(registered, name=owner.ticket_name(prior.HEAD,None),
-                           size_bytes=args.ticket.stat().st_size, sha256=qc.sha(args.ticket))
-        cold_ledger = dict(ledger, production_head=prior.HEAD, resume=None, run=prior.RUN, claim=prior.CLAIM,
-                           ticket=cold_source, terminal={k:cold[k] for k in ('attempt','ordinal','accepted_parent')})
-        del cold_ledger['prior_claim_asset_id'], cold_ledger['prior_claim_sha'], cold_ledger['replaces']
-        with patch.object(prior,'TICKET_SHA',cold_source['sha256']):
-            self.assertEqual(qc.route(args.ticket,cold_ledger,cold)['owner_destination_id'], service.dest['apk'])
-            with self.assertRaises(ValueError):
-                qc.route(args.ticket, cold_ledger, dict(cold, claim=cold['claim']+1))
+            record = dict(ledger, production_head=producer.HEAD, run=producer.RUN, claim=producer.CLAIM,
+                          resume=selector, prior_claim_asset_id=prior.CLAIM, prior_claim_sha=prior.CLAIM_SHA,
+                          ticket=receipt, terminal={k:historic[k] for k in ('attempt','ordinal','accepted_parent')}, **extras)
+            with self.subTest(source=producer.RUN), patch.object(producer, 'TICKET_SHA',receipt['sha256']):
+                self.assertEqual(qc.route(args.ticket, record, historic)['owner_destination_id'],service.dest['apk'])
+                with self.assertRaises(ValueError):
+                    qc.route(args.ticket, record | {'run':args.run}, historic | {'run':args.run})
+                if extras:
+                    for wrong in (None, dict(consumed.PROOF,attempt=True), dict(consumed.PROOF,claim_sha256=s5.CLAIM_SHA)):
+                        with self.assertRaises(ValueError):
+                            qc.route(args.ticket, record | {'replaces':wrong}, historic)
 
     def test_seal_lineage_and_shape(self):
         expected = qc.origin(context())
@@ -459,7 +435,7 @@ class AndroidReplay(unittest.TestCase):
                 common = dict(version_name=qc.VERSION,version_code=int(qc.CODE),abi='arm64-v8a',package=qc.PACKAGE,
                               recipient=recipient,final_certificate_sha256=cert,registration_nonce='3'*32,
                               genesis=qc.sha(Path(qc.__file__).with_name('upstream-lock.json')),owner_receiver_work='test-work')
-                ticket=dict(common,head=args.head,resume=prior.SELECTOR,replaces=consumed.PROOF,campaign=owner.CAMPAIGN,repository_id=owner.REPO_ID,
+                ticket=dict(common,head=args.head,resume=s5.SELECTOR,campaign=owner.CAMPAIGN,repository_id=owner.REPO_ID,
                             release_id=owner.RELEASE_ID,branch=owner.BRANCH,workflow=owner.WORKFLOW,pickup_mode=owner.PICKUP_MODE,
                             destinations=destinations,bare_revision=qc.BARE)
                 def reserved(name, obj):
@@ -471,9 +447,8 @@ class AndroidReplay(unittest.TestCase):
                             owner_apk=reserved('Bare-Personal-2.0.10-arm64-v8a.apk','apk'),
                             owner_ciphertext=reserved(qc.CIPHER,'cipher'))
                 ticket_path = store('ticket.json',ticket)
-                ledger.update(resume=prior.SELECTOR, prior_claim_asset_id=prior.CLAIM, prior_claim_sha=prior.CLAIM_SHA,
-                              replaces=consumed.PROOF,
-                              ticket=dict(name=owner.ticket_name(args.head, prior.SELECTOR), sha256=qc.sha(ticket_path),
+                ledger.update(resume=s5.SELECTOR, prior_claim_asset_id=s5.CLAIM, prior_claim_sha=s5.CLAIM_SHA,
+                              ticket=dict(name=owner.ticket_name(args.head, s5.SELECTOR), sha256=qc.sha(ticket_path),
                                           size_bytes=ticket_path.stat().st_size, full_owner_readback=True))
                 owner_args = dict(ticket=ticket_path,ledger=store('ledger.json',ledger))
                 def listed(reserv, size):

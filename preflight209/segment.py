@@ -15,7 +15,7 @@ import input_state
 import build_trial
 import graph
 import retained209
-import recovery210
+import s5_recovery210 as recovery210
 import resume_parent210
 from checkpoint209 import digest, encode, identity, require, SCHEMA, check_archive
 
@@ -75,14 +75,14 @@ def prepare(record_path, *, command=('autoninja',)):
     require(Path.cwd() == SRC and not OUT.exists(), 'Source root or fresh output differs')
     depot_marker.normalize(SRC)
     heads = adjust_git_inputs()
-    original_s1 = False
+    external_parent = False
     if record_path:
         rec = json.loads(record_path.read_text())
-        original_s1 = resume_parent210.check_restore(os.environ, rec)
+        external_parent = resume_parent210.check_restore(os.environ, rec)
         accepted = check_archive(WORK/'parent.tar.zst', rec)
-        if original_s1:
+        if external_parent:
             require((accepted['before'], accepted['remaining']) == (recovery210.FRONTIER_BEFORE, recovery210.REMAINING),
-                    'Original S1 does not have the admitted APK frontier')
+                    'Original S5 does not have the admitted APK frontier')
         subprocess.run(['tar', '--zstd', '--extract', '--no-same-owner', '--same-permissions', '--delay-directory-restore',
                         '-f', str(WORK/'parent.tar.zst')], check=True)
         retained = retained209.content(retained209.source_rows(OUT))
@@ -94,8 +94,8 @@ def prepare(record_path, *, command=('autoninja',)):
         result = input_state.restore(STATE/'inputs.gz')
         print('restore_input_verification', json.dumps(result), flush=True)
         require(result['skipped'] == 0, 'Source snapshot differs from accepted parent')
-        if original_s1:
-            require(result['restored'] == recovery210.INPUT_COUNT, 'Original S1 source input count differs')
+        if external_parent:
+            require(result['restored'] == recovery210.INPUT_COUNT, 'Original S5 source input count differs')
         require((OUT/'args.gn').read_bytes() == Path('/exchange/args.gn').read_bytes(), 'Restored GN args changed')
         parent = json.loads((STATE/'proof.json').read_bytes())
         require(graph.fixed_graph(OUT) == parent['graph'], 'Restored GN graph changed')
@@ -114,8 +114,8 @@ def prepare(record_path, *, command=('autoninja',)):
     before = plan(command)
     if record_path:
         verify_frontier(before, (STATE/'frontier.json').read_bytes())
-        if original_s1:
-            require(len(before) == recovery210.REMAINING, 'Fresh APK plan differs from original S1 frontier')
+        if external_parent:
+            require(len(before) == recovery210.REMAINING, 'Fresh APK plan differs from original S5 frontier')
     require(before, 'APK already present or no scheduled real target')
     (WORK/'before.json').write_bytes(encode(before))
     (WORK/'graph').write_text(graph.fixed_graph(OUT))

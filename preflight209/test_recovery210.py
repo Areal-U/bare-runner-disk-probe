@@ -15,6 +15,8 @@ import owner
 import recovery210 as r
 import recovery210_receipt as privacy
 import retry210 as spent
+import s5_recovery210 as s5
+import s5_owner210 as origin
 from test_owner import Service
 
 
@@ -48,7 +50,16 @@ class OriginService(Service):
             self.job_rows.append(dict(id=jid, run_id=r.RUN, run_attempt=1, head_sha=r.HEAD, status='completed',
                                       name=name, conclusion=result))
 
+    def request(self, host, method, path, **kwargs):
+        try:
+            return super().request(host, method, path, **kwargs)
+        finally:
+            self.assets[-1].update(uploader={'login':'github-actions[bot]', 'id':41898282},
+                                   created_at=self.run['created_at'])
+
     def metadata(self, path):
+        if path.startswith(self.BASE+'/releases/assets/'):
+            return next(row for row in self.assets if row['id'] == int(path.rsplit('/',1)[1]))
         origin_path = f'{self.BASE}/actions/runs/{r.RUN}'
         if path == origin_path: return self.latest
         if path == origin_path+'/attempts/1': return self.origin
@@ -101,9 +112,10 @@ class Recovery(unittest.TestCase):
         self.a.put(spent.ACK,owner.CAMPAIGN+'-ack-'+consumed_ack['registration_nonce']+'.json',owner.encode(consumed_ack))
         self.a.put(spent.CLAIM,owner.claim_name(r.SELECTOR,head=spent.HEAD),owner.encode(holder),created='2026-11-28T11:01:00Z')
         self.a.assets[-1]['uploader']={'login':'github-actions[bot]','id':41898282}
-        intent = r.encode(dict(privacy.expected(),parts=[dict(bytes=r.SIZE,sha256=r.SHA)]))
+        intent = r.encode(dict(r.expected(),parts=[dict(bytes=r.SIZE,sha256=r.SHA)]))
         self.a.put(777,r.STEM+'intent.json',intent)
-        for aid, name, size, digest in privacy.assets():
+        for aid, name, size, digest in ((r.MANIFEST,r.STEM+'manifest.json',r.MANIFEST_BYTES,r.MANIFEST_SHA),
+                                      (r.PART,r.STEM+'p00',r.SIZE,r.SHA)):
             self.a.assets.append(dict(id=aid,name=name,size=size,state='uploaded',digest='sha256:'+digest))
         self.a.prior_artifacts=[dict(id=r.OUTCOME,name=r.STEM+'outcome',size_in_bytes=r.OUTCOME_BYTES,
                                      digest='sha256:'+r.OUTCOME_SHA)]
@@ -125,31 +137,77 @@ class Recovery(unittest.TestCase):
                           clock=lambda:self.clock, verify_only=read_only)
 
     def new_registration(self):
-        self.a.nonce='f'*40
-        for doc in (self.a.ticket,self.a.ack):
-            doc.update(resume=r.SELECTOR, genesis=r.GENESIS,registration_nonce=self.a.nonce,replaces=spent.PROOF.copy())
-        self.a.ack['observed_at']='2026-11-28T17:01:00Z'
-        self.a.ticket['issued_at']='2026-11-28T17:02:00Z'
-        self.a.deposit()
-        for row in self.a.assets:
-            if row['id'] in (self.a.ticket_id,self.a.ack_id):
-                row['created_at']='2026-11-28T17:03:00Z'
+        # Construct the consumed #66 owner documents from the old S1 and both preceding registrations.
+        api = self.a
+        api.s5_run = dict(api.spent_run, id=s5.RUN, head_sha=s5.HEAD, created_at='2026-11-28T18:00:00Z',
+                          updated_at='2026-11-29T00:00:00Z')
+        old = Service()
+        old.nonce = 'd'*40
+        old.ack_id, old.ticket_id = s5.ACK, s5.TICKET
+        start, stop = '2026-11-28T17:30:00Z', '2026-11-29T01:00:00Z'
+        for doc in (old.ack,old.ticket):
+            doc.update(resume=r.SELECTOR, replaces=spent.PROOF, genesis=s5.GENESIS, head=s5.HEAD,
+                       registration_nonce=old.nonce, expires_at='2026-12-06T09:00:00Z',
+                       storage_valid_until='2027-01-05T09:00:00Z')
+        old.ack.update(valid_until=old.ack['expires_at'], observed_at=start)
+        old.ticket['issued_at'] = start
+        old.deposit()
+        self.enterContext(patch.object(s5,'ACK_SHA',owner.sha(old.bytes[s5.ACK])))
+        self.enterContext(patch.object(s5,'TICKET_SHA',owner.sha(old.bytes[s5.TICKET])))
+        holder = owner.holder_fields(s5.HEAD,s5.GENESIS,s5.RUN,s5.TICKET,s5.TICKET_SHA,s5.ACK,s5.ACK_SHA,old.nonce)
+        holder.update(resume=r.SELECTOR, **r.PARENT_CLAIM_FIELDS, replaces=spent.PROOF)
+        raw = owner.encode(holder)
+        self.enterContext(patch.object(s5,'CLAIM_SHA',owner.sha(raw)))
+        self.enterContext(patch.object(s5,'CLAIM_BYTES',len(raw)))
+        for row in old.assets:
+            row['created_at'] = start
+        old.put(s5.CLAIM,owner.claim_name(r.SELECTOR,head=s5.HEAD),raw,created='2026-11-28T18:00:30Z')
+        old.assets[-1]['uploader'] = {'login':'github-actions[bot]','id':41898282}
+        api.assets.extend(old.assets)
+        api.bytes.update(old.bytes)
+        service_data = json.loads(Path(s5.__file__).with_name('s5-service210.json').read_text())
+        jobs = [dict(id=i,name=n,conclusion=c,run_id=s5.RUN,run_attempt=1,head_sha=s5.HEAD,status='completed')
+                for i,n,c in service_data['jobs']]
+        for i in range(len(jobs),43):
+            jobs.append(dict(id=-i,name='skipped',conclusion='skipped',run_id=s5.RUN,run_attempt=1,
+                             head_sha=s5.HEAD,status='completed'))
+        artifacts = [dict(id=i,name=n,size_in_bytes=b,digest=d,expires_at=t) for i,n,b,d,t in service_data['artifacts']]
+        prefix = f'{api.BASE}/actions/runs/{s5.RUN}'
+        replies = {prefix:api.s5_run, prefix+'/attempts/1':api.s5_run,
+                   prefix+'/attempts/1/jobs?per_page=100':dict(total_count=43,jobs=jobs),
+                   prefix+'/artifacts?per_page=100':dict(total_count=len(artifacts),artifacts=artifacts)}
+        original_metadata = api.metadata
+        self.enterContext(patch.object(api,'metadata',side_effect=lambda p: replies[p] if p in replies else original_metadata(p)))
 
-    def test_successor_claim_binds_both_registrations_and_cannot_be_reused(self):
-        self.verify()
+        self.event['inputs']['resume'] = json.dumps(s5.SELECTOR)
+        api.nonce='f'*40
+        for doc in (api.ticket,api.ack):
+            doc.update(resume=s5.SELECTOR, genesis=r.GENESIS, registration_nonce=api.nonce,
+                       expires_at='2026-12-06T09:00:00Z', storage_valid_until='2027-01-05T09:00:00Z')
+        api.ack.update(observed_at=stop, valid_until=api.ack['expires_at'])
+        api.ticket['issued_at']=stop
+        api.deposit()
+        for row in api.assets:
+            if row['id'] in (api.ticket_id,api.ack_id):
+                row['created_at']=stop
+
+    def test_s5_successor_claim_reads_all_three_registrations_and_cannot_be_reused(self):
         self.new_registration()
         with self.assertRaisesRegex(ValueError,'No first-attempt'): self.bind(read_only=True)
         result=self.bind()
-        with patch.object(spent,'check_replacement') as closed_check:
+        with patch.object(s5,'verify_origin') as checked:
             self.assertEqual(self.bind(read_only=True),result)
-            closed_check.assert_not_called()
+            self.assertEqual(self.bind(),result)
+            checked.assert_not_called()
         self.assertEqual(self.a.posts,1)
         claim=json.loads(self.a.bytes[result['claim']])
-        self.assertEqual(claim['resume'],r.SELECTOR)
-        self.assertEqual(claim['replaces'],spent.PROOF)
-        self.assertEqual(claim['prior_claim_asset_id'],r.CLAIM)
-        self.assertEqual(claim['prior_claim_sha'],owner.sha(self.a.bytes[r.CLAIM]))
-        with self.assertRaisesRegex(ValueError,'already owns'): self.verify()
+        self.assertEqual(claim['resume'],s5.SELECTOR)
+        self.assertNotIn('replaces',claim)
+        self.assertEqual(claim['prior_claim_asset_id'],s5.CLAIM)
+        self.assertEqual(claim['prior_claim_sha'],owner.sha(self.a.bytes[s5.CLAIM]))
+        physical = next(row for row in self.a.assets if row['id'] == result['claim'])
+        with patch.dict(physical,uploader=owner.OWNER),self.assertRaisesRegex(ValueError,'not from this CI'):
+            self.bind(read_only=True)
         self.a.run['id']+=1
         self.env['GITHUB_RUN_ID']=str(self.a.run['id'])
         with self.assertRaises(ValueError): self.bind()
@@ -179,10 +237,9 @@ class Recovery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'bytes'): self.verify()
         self.a.bytes[r.CLAIM]=self.a.bytes[r.CLAIM][:-1]
         self.new_registration()
-        # A new head/selector may never use a recycled registration.
-        orig, ack, claim=r.origin_owner(self.a,self.a.draft(owner.RELEASE_ID))
-        with patch.object(r,'origin_owner',return_value=(dict(orig,registration_nonce=self.a.nonce),ack,claim)):
-            with self.assertRaisesRegex(ValueError,'reuses'):self.bind()
+        old_name=f"{owner.CAMPAIGN}-ack-{self.a.nonce}.json"
+        self.a.assets.append(dict(next(x for x in self.a.assets if x['name']==old_name),id=123))
+        with self.assertRaisesRegex(ValueError,'duplicate'): self.bind()
         self.assertEqual(self.a.posts,0)
 
     def test_selector_rejects_json_boolean_and_duplicates_and_other_versions(self):
@@ -215,19 +272,20 @@ class Recovery(unittest.TestCase):
         with patch.object(self.a,'sealed_caches',[{'id':123}]), self.assertRaisesRegex(ValueError,'cache'):
             spent.check_replacement(self.a,self.a.draft(owner.RELEASE_ID))
 
-    def test_new_acknowledgement_must_bind_spent_claim_and_follow_old_run_closure(self):
+    def test_new_registration_refuses_early_receipts_tampered_history_and_wrong_selector(self):
         self.new_registration()
         row=next(r for r in self.a.assets if r['id']==self.a.ack_id)
-        with patch.dict(row,created_at='2026-11-28T15:00:00Z'),self.assertRaisesRegex(ValueError,'after closure'):
+        with patch.dict(row,created_at='2026-11-28T15:00:00Z'),self.assertRaisesRegex(ValueError,'after #66'):
             self.bind()
-        for alternate in (None,dict(spent.PROOF,attempt=True),dict(spent.PROOF,claim_asset_id=r.CLAIM)):
-            with self.subTest(alternate=alternate),self.assertRaisesRegex(ValueError,'exact consumed'):
-                spent.check_scope(r.SELECTOR,self.env['GITHUB_SHA'],self.a.ticket,dict(self.a.ack,replaces=alternate))
-        with self.assertRaisesRegex(ValueError,'historical'):
-            spent.check_scope(r.SELECTOR,spent.HEAD,self.a.ticket,self.a.ack)
-        for aid in (spent.CLAIM,spent.TICKET,spent.ACK):
+        for aid in (r.CLAIM,r.TICKET,r.ACK,spent.CLAIM,spent.TICKET,spent.ACK,s5.CLAIM,s5.TICKET,s5.ACK):
             with self.subTest(aid=aid),patch.dict(self.a.bytes,{aid:b'foreign'}),self.assertRaisesRegex(ValueError,'bytes'):
                 self.bind()
+        with patch.dict(self.a.s5_run,status='in_progress',conclusion=None), self.assertRaises(ValueError):
+            self.bind()
+        with patch.dict(self.event['inputs'],resume=json.dumps(r.SELECTOR)),self.assertRaisesRegex(ValueError,'external checkpoint'):
+            self.bind()
+        for key,val in [('pickup_reserve_seconds',14400),('storage_valid_until','2027-01-05T10:00:00Z')]:
+            with self.assertRaisesRegex(ValueError,'window'):origin.fixed_terms(dict(self.a.ticket,**{key:val}),self.a.ack)
         self.assertEqual(self.a.posts,0)
 
     def test_new_name_is_shared_across_candidate_heads_and_historical_names_are_readable(self):
@@ -243,10 +301,10 @@ class Recovery(unittest.TestCase):
         bound=self.bind()
         aid=bound['claim']
         head=self.env['GITHUB_SHA']
-        ordinal=2
+        ordinal=6
         run=int(self.env['GITHUB_RUN_ID'])
         ctx=dict(run=run,producer_sha=head,ordinal=ordinal)
-        stem=f'r210-{run}-a1-s02'
+        stem=f'r210-{run}-a1-s06'
         digest='9'*64
         url=f'https://github.com/{owner.REPO}/releases'
         release=dict(id=owner.RELEASE_ID,draft=True,published_at=None,created_at='2026-11-27T00:00:00Z',
@@ -257,7 +315,7 @@ class Recovery(unittest.TestCase):
             return dict(id=ri,name=name,state='uploaded',digest='sha256:'+sha,size=size,uploader=bot,
                         browser_download_url=url+'/download/tag/'+name,created_at=release['created_at'],
                         updated_at=release['created_at'])
-        name=owner.claim_name(r.SELECTOR,head=head)
+        name=owner.claim_name(s5.SELECTOR,head=head)
         cr=row(aid,name,len(self.a.bytes[aid]),owner.sha(self.a.bytes[aid]))
         release['assets']=[cr,row(451,stem+'-manifest.json',818,digest),row(452,stem+'-p00',123,digest)]
         candidate=dict(claim=aid, manifest=451, manifest_sha=digest, assets=[[451,818,digest],[452,123,digest]])
@@ -271,26 +329,28 @@ class Recovery(unittest.TestCase):
                 with patch.dict(cr,name=owner.claim_name(r.SELECTOR,head=spent.HEAD)), \
                         self.assertRaisesRegex(ValueError,'current immutable claim'):
                     visibility.snapshot(self.a,ctx,candidate,manifest)
-                bad=json.loads(self.a.bytes[aid]);bad.pop('replaces');raw=owner.encode(bad)
+                bad=json.loads(self.a.bytes[aid]);bad['prior_claim_asset_id']=r.CLAIM;raw=owner.encode(bad)
                 with patch.dict(self.a.bytes,{aid:raw}),patch.dict(cr,size=len(raw),digest='sha256:'+owner.sha(raw)), \
-                        self.assertRaisesRegex(ValueError,'exact consumed'):
+                        self.assertRaisesRegex(ValueError,'predecessor claim'):
                     visibility.snapshot(self.a,ctx,candidate,manifest)
 
-    def test_state_change_from_certified_origin_to_s2_only(self):
+    def test_state_change_from_certified_origin_to_s6_only(self):
+        import s5_recovery210 as s5
         event=deepcopy(self.event)
+        event['inputs']['resume'] = json.dumps(s5.SELECTOR)
         event['repository']['full_name']=owner.REPO
         env=dict(self.env,GITHUB_ACTOR='Areal-U')
         with tempfile.TemporaryDirectory() as tmp:
             ev=Path(tmp)/'event';ev.write_text(json.dumps(event))
             env.update(GITHUB_EVENT_PATH=str(ev),R210_RECOVERY_RECEIPT='bound receipt')
-            with patch.dict(os.environ,env,clear=True),patch.object(r,'compatible_checkout'), \
+            with patch.dict(os.environ,env,clear=True),patch.object(s5,'compatible_checkout'), \
                     patch.object(campaign.bridge,'auth_api',return_value=self.a), \
                     patch.object(privacy,'accept',return_value=privacy.expected()) as take, \
                     patch.object(campaign.bridge,'output') as out:
                 campaign.start()
                 take.assert_called_once_with(self.a,'bound receipt')
-                out.assert_called_once_with(genesis=r.GENESIS,ordinal=2,parent=r.SHA,parent_identity=r.IDENTITY,
-                                            origin=r.RUN,manifest=r.MANIFEST,manifest_sha=r.MANIFEST_SHA)
+                out.assert_called_once_with(genesis=s5.GENESIS,ordinal=6,parent=s5.SHA,parent_identity=s5.IDENTITY,
+                                            origin=s5.RUN,manifest=s5.MANIFEST,manifest_sha=s5.MANIFEST_SHA)
         with self.assertRaises(ValueError):campaign.dispatch(dict(env,R28_SLOT='1'),event)
         with self.assertRaises(ValueError):campaign.dispatch(dict(env,R28_SLOT='3',R28_PARENT_RUN=str(r.RUN)),event)
 

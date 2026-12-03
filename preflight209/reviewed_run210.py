@@ -6,7 +6,7 @@ import re
 import subprocess
 
 from checkpoint209 import require
-from recovery210 import REVIEW_REF
+from s5_recovery210 import REVIEW_REF, selector
 
 
 REPO = 'Areal-U/bare-runner-disk-probe'
@@ -15,7 +15,9 @@ OWNER_ID = 292261483
 WORKFLOW = '.github/workflows/bare-checkpoint-transfer.yml'
 INPUT_REVIEW = 'bare-personal-2.0.10-preflight.1'
 CHECKPOINT_REVIEW = REVIEW_REF.removeprefix('refs/heads/')
-TRANSPORT_REVIEW = 'Verify sealed S2 transfer and independent recovery with pinned clients'
+TRANSPORT_REVIEW = 'Verify sealed S6 transfer and independent recovery with pinned clients'
+QC_JOB = 'Verify APK acceptance on the production builder Python'
+QC_STEP = 'Verify APK sealing and independent owner readback on the production builder Python'
 SOURCE_REVIEW_RUN = 46828225693
 ORIGINAL_HEAD = '4904bd12695f0e0c0bf8d858f15895e385ed8655'
 INPUT_JOBS = {
@@ -25,7 +27,8 @@ INPUT_JOBS = {
 }
 CHECKPOINT_JOBS = {
     'Verify original private checkpoint receipt',
-    'Check the certified S1 and fixed build inputs',
+    'Check the certified S5 and fixed build inputs',
+    QC_JOB,
 }
 
 
@@ -56,10 +59,14 @@ def verify_run(run_id, head, branch, mode, expected_jobs, read=get):
                 and job['status'] == 'completed' and job['conclusion'] in ('success', 'skipped'),
                 'Unexpected verification job identity or result')
         if job['conclusion'] == 'success':
-            if mode == 'verify-checkpoint' and job['name'] == 'Check the certified S1 and fixed build inputs':
-                steps = [s for s in job['steps'] if s['name'] == TRANSPORT_REVIEW]
+            required_step = {
+                'Check the certified S5 and fixed build inputs': TRANSPORT_REVIEW,
+                QC_JOB: QC_STEP,
+            }.get(job['name'])
+            if mode == 'verify-checkpoint' and required_step:
+                steps = [s for s in job['steps'] if s['name'] == required_step]
                 require(len(steps) == 1 and (steps[0]['status'], steps[0]['conclusion']) == ('completed', 'success'),
-                        'The resumed S2 transfer was not verified on the reviewed commit')
+                        'Missing physical transport or APK check on the reviewed commit')
             passed.append(job['name'])
     require(len(passed) == len(expected_jobs) and set(passed) == expected_jobs,
             'Missing or duplicate physical verification job')
@@ -73,18 +80,16 @@ def main():
     supplied = inputs.get('preflight_run_id') or ''
     require(env['GITHUB_REPOSITORY'] == REPO and env['GITHUB_RUN_ATTEMPT'] == '1'
             and env['GITHUB_EVENT_NAME'] == 'workflow_dispatch', 'Unexpected workflow invocation')
+    require(selector(inputs.get('resume')), 'This review and production require the exact retained S5')
     if mode == 'verify-checkpoint':
-        require(inputs.get('resume') and not supplied and env['GITHUB_REF'] == 'refs/heads/' + CHECKPOINT_REVIEW,
-                'The S1 review must use the original source test')
+        require(not supplied and env['GITHUB_REF'] == 'refs/heads/' + CHECKPOINT_REVIEW,
+                'The S5 review must use the original source test')
         verify_run(SOURCE_REVIEW_RUN, ORIGINAL_HEAD, INPUT_REVIEW, 'verify-inputs', INPUT_JOBS)
         return
     require(mode == 'build-apk' and env['GITHUB_REF'] == 'refs/heads/bare-coexist-v2.0.10'
             and re.fullmatch(r'[1-9][0-9]{0,18}', supplied) and supplied != env['GITHUB_RUN_ID'],
             'Production must reference an earlier successful review')
-    if inputs.get('resume'):
-        verify_run(int(supplied), env['GITHUB_SHA'], CHECKPOINT_REVIEW, 'verify-checkpoint', CHECKPOINT_JOBS)
-    else:
-        verify_run(int(supplied), env['GITHUB_SHA'], INPUT_REVIEW, 'verify-inputs', INPUT_JOBS)
+    verify_run(int(supplied), env['GITHUB_SHA'], CHECKPOINT_REVIEW, 'verify-checkpoint', CHECKPOINT_JOBS)
 
 
 if __name__ == '__main__':

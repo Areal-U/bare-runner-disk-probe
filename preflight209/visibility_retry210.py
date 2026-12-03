@@ -11,7 +11,6 @@ from checkpoint209 import encode, require
 from private_receipt import PrivacyChecks, epoch, read_only
 import normal
 import owner
-import retry210
 
 
 CHECK_STEP = 'Read back the rate-limited checkpoint'
@@ -165,13 +164,14 @@ def snapshot(api, ctx, candidate, manifest):
     content = io.BytesIO()
     api.download(claim['id'], claim['size'], digest, content)
     body = json.loads(content.getvalue())
-    retry210.check_scope(resume, ctx['producer_sha'], body)
+    owner.check_scope(resume, ctx['producer_sha'], body)
+    lineage = owner.claim_lineage(resume, ctx['producer_sha'])
     require(body['origin_run'] == ctx['run'] and body['producer_attempt'] == 1 and body['head'] == ctx['producer_sha']
             and body['genesis'] == os.environ['R209_GENESIS'] and body['repository_id'] == owner.REPO_ID and
             body['campaign'] == owner.CAMPAIGN and body['destination_commitment'] == owner.DESTINATION_HASH and
             body['branch'] == owner.BRANCH and body['workflow'] == owner.WORKFLOW and
             body['release_id'] == owner.RELEASE_ID and body['recipient'] == owner.RECIPIENT and body.get('resume') == resume and
-            (not resume or all(body.get(k) == v for k, v in owner.recovery.PARENT_CLAIM_FIELDS.items())),
+            all(encode(body.get(k)) == encode(v) for k, v in lineage.items()),
             'Immutable owner claim belongs to a different physical run or reservation')
     fields = ('id','name','size','digest','state','created_at','updated_at','browser_download_url')
     draft = ('id','draft','published_at','created_at','target_commitish','name','tag_name','html_url','url')
