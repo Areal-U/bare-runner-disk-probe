@@ -17,6 +17,7 @@ from zipfile import ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "control"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "signing"))
 from launcher_labels import verify_labels
+from apk_qc_evidence import digest as stream_sha256
 import apk_seal
 from admission import BASE_REF, PagedOwnerDraft, RELEASE_ID, REPO, REPO_ID, S2_SHA, require
 import slot1_handoff as handoff
@@ -39,7 +40,7 @@ RECEIPT_SUFFIX = "-apk-owner-receipt.json"
 
 def digest(path):
     with path.open("rb") as data:
-        return hashlib.file_digest(data, "sha256").hexdigest()
+        return stream_sha256(data)
 
 
 def signing_entries(archive, certificate, apksigner):
@@ -86,8 +87,7 @@ def compare_signing_payload(clear_apk, clear_receipt, signed_apk, owner, apksign
             require((a.file_size, a.compress_type) == (b.file_size, b.compress_type),
                     f"APK entry length or storage method changed: {name}")
             with before.open(a) as src, after.open(b) as dst:
-                require(hashlib.file_digest(src, "sha256").digest() ==
-                        hashlib.file_digest(dst, "sha256").digest(),
+                require(stream_sha256(src) == stream_sha256(dst),
                         f"APK entry bytes changed: {name}")
     return dict(input_sha256=clear_receipt["sha256"], signed_sha256=digest(signed_apk),
                 matched_entries=len(names), original_signature_entries=sorted(before_signing),
@@ -396,7 +396,7 @@ def verify_application(file, aapt2):
         names = apk.namelist()
         require(len(set(names)) == len(names) and apk.testzip() is None, "Duplicate or corrupt APK contents")
         with apk.open("assets/bare/ublock_origin.crx") as crx:
-            require(hashlib.file_digest(crx, "sha256").hexdigest() == UBO_SHA, "Bundled uBlock Origin differs")
+            require(stream_sha256(crx) == UBO_SHA, "Bundled uBlock Origin differs")
         with apk.open("lib/arm64-v8a/libchrome.so") as library:
             h=library.read(20)
             require(h[:6] == b"\x7fELF\x02\x01" and h[18:20] == b"\xb7\x00", "Expected the AArch64 Chrome library")

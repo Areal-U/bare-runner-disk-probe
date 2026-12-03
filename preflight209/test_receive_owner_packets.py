@@ -183,29 +183,38 @@ class SuccessorRegistration(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        owner, pin, spent = rescue.owner, rescue.pin, rescue.spent
+        owner, pin, spent, s5 = rescue.owner, rescue.pin, rescue.spent, rescue.s5
         self.enterContext(patch.object(owner, 'DESTINATION_HASH', owner.sha(owner.encode(Service().dest))))
         self.enterContext(patch.object(owner, 'OWNER_WORK_SHA', owner.sha(b'private-test-work')))
-        self.head = 'a'*40
         self.rows = []
         for index, (head, run, ticket, ack, claim_id, when) in enumerate([
             (pin.HEAD, pin.RUN, pin.TICKET, pin.ACK, pin.CLAIM, '2026-11-27T21:00:00Z'),
             (spent.HEAD, spent.RUN, spent.TICKET, spent.ACK, spent.CLAIM, '2026-11-27T23:00:00Z'),
-            (self.head, 75, 70, 71, 72, '2026-11-28T01:00:00Z'),
+            (s5.HEAD, s5.RUN, s5.TICKET, s5.ACK, s5.CLAIM, '2026-11-28T01:00:00Z'),
+            ('a'*40, 75, 70, 71, 72, '2026-11-28T02:00:00Z'),
         ]):
             service = Service()
             service.ticket_id, service.ack_id = ticket, ack
             service.nonce = str(index+1)*32
-            resume = pin.SELECTOR if index else None
+            resume = (None, pin.SELECTOR, pin.SELECTOR, s5.SELECTOR)[index]
             for doc in (service.ticket, service.ack):
                 doc.update(head=head, genesis=pin.GENESIS, resume=resume, registration_nonce=service.nonce)
                 if index == 2:
                     doc['replaces'] = spent.PROOF
+                if index >= 2:
+                    doc.update(expires_at='2026-12-06T09:00:00Z', storage_valid_until='2027-01-05T09:00:00Z')
+            if index >= 2:
+                service.ack['valid_until'] = service.ack['expires_at']
+            if index == 3:
+                service.ack['observed_at'] = '2026-11-28T01:11:00Z'
+                service.ticket['issued_at'] = '2026-11-28T01:12:00Z'
             service.deposit()
             ticket_sha, ack_sha = owner.sha(service.bytes[ticket]), owner.sha(service.bytes[ack])
             holder = owner.holder_fields(head, pin.GENESIS, run, ticket, ticket_sha, ack, ack_sha, service.nonce)
-            if index:
+            if index in (1, 2):
                 holder.update(resume=pin.SELECTOR, **pin.PARENT_CLAIM_FIELDS)
+            if index == 3:
+                holder.update(resume=s5.SELECTOR, prior_claim_asset_id=s5.CLAIM, prior_claim_sha=s5.CLAIM_SHA)
             if index == 2:
                 holder['replaces'] = spent.PROOF
             data = owner.encode(holder)
@@ -215,42 +224,55 @@ class SuccessorRegistration(unittest.TestCase):
                 aid = row['id']
                 if aid == claim_id:
                     row['uploader'] = dict(login=rescue.BOT[0], id=rescue.BOT[1])
-                if aid == ticket:
-                    row['name'] = owner.ticket_name(head, resume)
+                if aid != claim_id and index == 3:
+                    row['created_at'] = '2026-11-28T01:13:00Z'
                 row.update(url=f'https://api.github.com/repos/{owner.REPO}/releases/assets/{aid}', updated_at=row['created_at'])
                 (self.root/f'{aid}.bin').write_bytes(service.bytes[aid])
             self.rows += service.assets
-            if index < 2:
-                source = pin if index == 0 else spent
+            if index < 3:
+                source = (pin, spent, s5)[index]
                 self.enterContext(patch.multiple(source, TICKET_SHA=ticket_sha, ACK_SHA=ack_sha,
                                                  CLAIM_SHA=digest, CLAIM_BYTES=len(data)))
                 if index == 0:
                     self.enterContext(patch.object(pin, 'PARENT_CLAIM_FIELDS',
                         dict(prior_claim_asset_id=pin.CLAIM, prior_claim_sha=digest)))
-                else:
+                elif index == 1:
                     self.enterContext(patch.object(spent, 'PROOF', dict(spent.PROOF, claim_sha256=digest)))
             else:
                 self.claim = holder
-                self.args = SimpleNamespace(inputs=self.root, run=run, slot=2, head=head, claim=claim_id,
-                                            claim_sha=digest, parent=pin.SHA, parent_identity=pin.IDENTITY)
-        self.run = dict(created_at='2026-11-28T00:01:00Z', updated_at='2026-11-28T03:00:00Z')
+                self.args = SimpleNamespace(inputs=self.root, run=run, slot=6, head=head, claim=claim_id,
+                                            claim_sha=digest, parent=s5.SHA, parent_identity=s5.IDENTITY)
+        self.run = dict(created_at='2026-11-28T01:50:00Z', updated_at='2026-11-28T03:00:00Z')
 
     def validate(self):
         rescue.original(self.args,rescue.qc.origin(self.args),self.rows,self.run)
 
-    def test_replacement_documents_bind_three_registrations_and_s2_parent(self):
-        self.validate()
-        pin=rescue.pin
-        for key in ('parent','parent_identity'):
-            with self.subTest(key=key), patch.object(self.args,key,'0'*64), self.assertRaisesRegex(ValueError,'slot two'):
+    def historical(self, source, slot):
+        return dict(run=source.RUN, head=source.HEAD, claim=source.CLAIM, claim_sha=source.CLAIM_SHA,
+                    slot=slot, parent=rescue.pin.SHA, parent_identity=rescue.pin.IDENTITY)
+
+    def test_third_registration_and_s2_original_parent(self):
+        source = rescue.s5
+        with patch.dict(self.args.__dict__, self.historical(source, 2)), patch.dict(self.run, created_at='2026-11-28T00:01:00Z'):
+            self.validate()
+            for key in ('parent', 'parent_identity'):
+                with self.subTest(key=key), patch.object(self.args, key, '0'*64), self.assertRaisesRegex(ValueError, 'first successor slot'):
+                    self.validate()
+            with patch.object(self.args, 'slot', 3), patch.object(self.args, 'parent', 'e'*64), patch.object(self.args, 'parent_identity', 'f'*64):
                 self.validate()
-        with patch.object(self.args,'slot',3), patch.object(self.args,'parent','e'*64), patch.object(self.args,'parent_identity','f'*64):
+            for aid in (source.CLAIM, source.TICKET, source.ACK):
+                doc = json.loads((self.root/f'{aid}.bin').read_bytes())
+                self.mutate(aid, dict(doc, registration_nonce='9'*32))
+
+    def test_fourth_registration_requires_exact_s5_parent_for_s6(self):
+        self.validate()
+        for key in ('parent', 'parent_identity'):
+            with self.subTest(key=key), patch.object(self.args, key, '0'*64), self.assertRaisesRegex(ValueError, 'first successor slot'):
+                self.validate()
+        with patch.object(self.args, 'slot', 7), patch.object(self.args, 'parent', 'e'*64), patch.object(self.args, 'parent_identity', 'f'*64):
             self.validate()
-        with patch.object(self.args,'slot',1), self.assertRaises(ValueError):
+        with patch.object(self.args, 'slot', 5), self.assertRaises(ValueError):
             self.validate()
-        for foreign in (dict(prior_claim_asset_id=pin.CLAIM+1),dict(prior_claim_sha='0'*64),
-                        dict(resume=dict(pin.SELECTOR,ordinal=True))):
-            self.mutate(72,self.claim|foreign)
 
     def mutate(self, aid, doc):
         row=next(r for r in self.rows if r['id']==aid)
@@ -268,7 +290,8 @@ class SuccessorRegistration(unittest.TestCase):
 
     def test_replaced_or_missing_original_claim_ticket_or_ack_fails_closed(self):
         for aid in (rescue.pin.CLAIM, rescue.pin.TICKET, rescue.pin.ACK,
-                    rescue.spent.CLAIM, rescue.spent.TICKET, rescue.spent.ACK, 70, 71):
+                    rescue.spent.CLAIM, rescue.spent.TICKET, rescue.spent.ACK,
+                    rescue.s5.CLAIM, rescue.s5.TICKET, rescue.s5.ACK, 70, 71):
             with self.subTest(id=aid):
                 doc=json.loads((self.root/f'{aid}.bin').read_bytes())
                 self.mutate(aid,doc|{'registration_nonce':'9'*32})
@@ -277,26 +300,29 @@ class SuccessorRegistration(unittest.TestCase):
 
     def test_historical_packet_requires_the_consumed_source_ids(self):
         spent = rescue.spent
-        historical = dict(run=spent.RUN, head=spent.HEAD, claim=spent.CLAIM, claim_sha=spent.CLAIM_SHA)
+        historical = self.historical(spent, 2)
         with patch.dict(self.args.__dict__, historical), patch.dict(self.run, created_at='2026-11-27T22:00:00Z'):
             self.validate()
             with patch.object(self.args, 'run', 75), self.assertRaises(ValueError):
                 self.validate()
             self.mutate(spent.CLAIM, self.claim)
 
-    def test_current_source_refuses_absent_or_mixed_replacement(self):
-        self.mutate(72, {k: v for k, v in self.claim.items() if k != 'replaces'})
-        for change in (dict(run=rescue.pin.RUN), dict(attempt=True), dict(claim_asset_id=rescue.pin.CLAIM),
-                       dict(claim_sha256=rescue.pin.CLAIM_SHA)):
+    def test_fourth_source_refuses_missing_or_mixed_parent_and_reused_run(self):
+        s5 = rescue.s5
+        self.mutate(72, {k: v for k, v in self.claim.items() if k != 'prior_claim_sha'})
+        for change in (dict(prior_claim_asset_id=rescue.pin.CLAIM), dict(prior_claim_sha=rescue.spent.CLAIM_SHA),
+                       dict(replaces=rescue.spent.PROOF), dict(resume=rescue.pin.SELECTOR),
+                       dict(resume=dict(s5.SELECTOR, ordinal=True))):
             with self.subTest(change=change):
-                self.mutate(72, dict(self.claim, replaces=dict(rescue.spent.PROOF, **change)))
-        with patch.object(self.args, 'run', rescue.spent.RUN), self.assertRaises(ValueError):
-            self.validate()
+                self.mutate(72, self.claim | change)
+        for run in s5.ORIGINS:
+            with self.subTest(run=run), patch.object(self.args, 'run', run), self.assertRaises(ValueError):
+                self.validate()
         row = next(r for r in self.rows if r['id'] == 72)
-        with patch.dict(row, name=rescue.owner.claim_name(rescue.pin.SELECTOR, head=rescue.spent.HEAD)), self.assertRaises(ValueError):
+        with patch.dict(row, name=rescue.owner.claim_name(rescue.pin.SELECTOR, head=s5.HEAD)), self.assertRaises(ValueError):
             self.validate()
 
-    def test_rebound_current_ticket_and_ack_must_each_name_spent_claim(self):
+    def test_fourth_ticket_and_ack_cannot_carry_obsolete_replacement(self):
         from contextlib import ExitStack
         owner, spent = rescue.owner, rescue.spent
         for documents in ((70,), (71,), (70,71)):
@@ -313,11 +339,11 @@ class SuccessorRegistration(unittest.TestCase):
                 ack = json.loads((self.root/'71.bin').read_bytes())
                 ticket = json.loads((self.root/'70.bin').read_bytes())
                 if 71 in documents:
-                    ack.pop('replaces')
+                    ack['replaces'] = spent.PROOF
                 if 70 in documents:
                     ticket['replaces'] = dict(spent.PROOF, attempt=True)
                 ack_sha = replace(71, ack)
                 ticket_sha = replace(70, dict(ticket, collector_ack_sha=ack_sha))
-                self.args.claim_sha = replace(72, dict(self.claim, ticket_sha=ticket_sha, collector_ack_sha=ack_sha))
-                with self.assertRaises(ValueError):
+                claim_sha = replace(72, dict(self.claim, ticket_sha=ticket_sha, collector_ack_sha=ack_sha))
+                with patch.object(self.args, 'claim_sha', claim_sha), self.assertRaisesRegex(ValueError, 'obsolete replacement'):
                     self.validate()

@@ -58,6 +58,10 @@ import retry210
 
 
 def selector(raw):
+    return fixed_selector(raw, SELECTOR)
+
+
+def fixed_selector(raw, selected):
     if raw is None or raw == "":
         return None
 
@@ -67,9 +71,9 @@ def selector(raw):
         return obj
 
     require(isinstance(raw, str) and len(raw) <= 512 and
-            encode(json.loads(raw, object_pairs_hook=unique)) == encode(SELECTOR),
+            encode(json.loads(raw, object_pairs_hook=unique)) == encode(selected),
             "Unreviewed external checkpoint or old producer")
-    return SELECTOR.copy()
+    return selected.copy()
 
 
 def fixed_apk_checks(source):
@@ -187,7 +191,6 @@ def verify_origin(api, release):
     names = [r["name"] for r in release["assets"] if r["name"].startswith(prefix)]
     require(len(names) == len(allowed) and set(names) == allowed, "Original Draft has unexpected checkpoint or APK assets")
     # The producer records the intended size and hash before writing the part.
-    from recovery210_receipt import expected
     import io
     intent = encode(dict(expected(), parts=[{"bytes": SIZE, "sha256": SHA}]))
     intent_name = STEM + "intent.json"
@@ -198,3 +201,11 @@ def verify_origin(api, release):
     origin_owner(api, release, prior)
     retry210.check_replacement(api, release)
     return prior
+
+
+def expected():
+    part = dict(id=PART, name=STEM+'p00', bytes=SIZE, sha256=SHA)
+    return dict(schema='bare-personal-210-checkpoint-v1', key=f'bare-personal-210-{RUN}-1-checkpoint-s1',
+                run=RUN, attempt=1, ordinal=1, producer_sha=HEAD, parent_sha=GENESIS,
+                parent_identity=GENESIS, proof_sha=IDENTITY, identity=IDENTITY,
+                format='tar.zst', next_has_headroom=True, bytes=SIZE, sha256=SHA, parts=[part])

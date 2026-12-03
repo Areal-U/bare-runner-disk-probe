@@ -313,16 +313,16 @@ def list_private(api):
 def get_manifest(mid, expected_sha, number, *, run_id=None):
     current = b.env_int("GITHUB_RUN_ID")
     run = current if run_id is None else run_id
-    original_s1 = R209 and run != current
+    external_parent = R209 and run != current
     if R209:
         parent_run = parent_read_run()
-        if original_s1:
-            import recovery210
+        if external_parent:
+            import s5_recovery210 as recovery210
             b.require(run == parent_run == recovery210.RUN and number == recovery210.ORDINAL and
                       (mid, expected_sha) == (recovery210.MANIFEST, recovery210.MANIFEST_SHA),
-                      "Cross-run manifest does not match the admitted 2.0.10 S1")
+                      "Cross-run manifest does not match the admitted 2.0.10 S5")
         elif number == slot() - 1:
-            b.require(parent_run == current, "Current run cannot substitute its own S1")
+            b.require(parent_run == current, "Current run cannot substitute its own checkpoint")
     expected_key = logical(number, run_id=run)
     migrated = not R209 and run_id == r30_parent.RUN and number == 1 and r30_parent.authorized(os.environ)
     api=b.auth_api()
@@ -335,7 +335,7 @@ def get_manifest(mid, expected_sha, number, *, run_id=None):
     api.download(mid,row["size"],expected_sha,buf)
     m=json.loads(buf.getvalue())
     head = r30_parent.PRODUCER if migrated else os.environ["R28_HEAD_SHA"]
-    if original_s1:
+    if external_parent:
         import resume_parent210
         resume_parent210.check_manifest(m)
         head = recovery210.HEAD
@@ -424,7 +424,7 @@ def acquire():
         return
     head = os.environ["R28_HEAD_SHA"]
     if R209 and parent_run != b.env_int("GITHUB_RUN_ID"):
-        import recovery210
+        import s5_recovery210 as recovery210
         import resume_parent210
         resume_parent210.check_manifest(m)
         head = recovery210.HEAD

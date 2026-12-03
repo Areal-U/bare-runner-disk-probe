@@ -1,4 +1,4 @@
-"""Fixed S1 manifest, physical producer and all four anonymous routes."""
+"""Fixed S5 manifest, physical producer and all six anonymous routes."""
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('RUNNER_TEMP', tempfile.gettempdir())
-import recovery210 as pin
+import s5_recovery210 as pin
 import recovery210_receipt as r
 
 
@@ -18,7 +18,7 @@ def stamp(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-class S1Receipt(unittest.TestCase):
+class S5Receipt(unittest.TestCase):
     def setUp(self):
         self.now = pin.RETRY_AT + 120
         self.enterContext(patch.object(r.time, 'time', side_effect=lambda: self.now))
@@ -67,20 +67,31 @@ class S1Receipt(unittest.TestCase):
         return row
 
     def download(self, aid, size, digest, dest):
-        if aid == pin.PART:
-            self.assertEqual((size, digest, dest), (1280238535, pin.SHA, None))
-        else:
-            self.assertEqual((aid, size, digest), (821838671, 818, pin.MANIFEST_SHA))
+        if aid == pin.MANIFEST:
             raw = r.encode(r.expected())
-            self.assertEqual((len(raw), hashlib.sha256(raw).hexdigest()), (size, digest))
+            self.assertEqual((size, digest), (len(raw), hashlib.sha256(raw).hexdigest()))
             dest.write(raw)
+        else:
+            # Exact per-part boundaries are checked by the pinned downloader.
+            # The hash check receives a bounded pair in these unit tests.
+            index, = [i for i, part in enumerate(pin.PARTS) if part[0] == aid]
+            self.assertEqual((size, digest),pin.PARTS[index][2:])
+            dest.write([b'first ', b'second'][index])
 
     def anonymous(self, host, path, label):
         self.probed.append((self.now, path, label))
         return None
 
     def produce(self):
-        return r.produce(self.api, env=self.env)
+        actual = r.verify_archive
+        def small_archive(api):
+            fixture = (b'first ',b'second')
+            with patch.object(pin,'SIZE',sum(map(len,fixture))), patch.object(pin,'SHA',hashlib.sha256(b''.join(fixture)).hexdigest()), \
+                    patch.object(pin,'PARTS',tuple((row[0],row[1],len(data),hashlib.sha256(data).hexdigest())
+                                                   for row,data in zip(pin.PARTS,fixture))):
+                return actual(api)
+        with patch.object(r,'verify_archive',side_effect=small_archive):
+            return r.produce(self.api, env=self.env)
 
     def finish(self):
         self.env['GITHUB_JOB']='admit'
@@ -90,13 +101,14 @@ class S1Receipt(unittest.TestCase):
     def accept(self, proof):
         return r.accept(self.api,r.encode(proof).decode(),env=self.env)
 
-    def test_physical_receipt_uses_one_authenticated_part_read_and_four_routes(self):
+    def test_physical_receipt_uses_two_ordered_part_reads_and_six_routes(self):
         proof=self.produce()
         self.finish()
         self.assertEqual(self.accept(proof), r.expected())
-        self.assertEqual(len(self.probed),4)
-        self.assertEqual(len({(path,label) for _,path,label in self.probed}),4)
-        self.assertEqual(sum(args.args[0] == pin.PART for args in self.api.download.call_args_list),1)
+        self.assertEqual(len(self.probed),6)
+        self.assertEqual(len({(path,label) for _,path,label in self.probed}),6)
+        self.assertEqual([args.args[0] for args in self.api.download.call_args_list if args.args[0] != pin.MANIFEST],
+                         [row[0] for row in pin.PARTS])
         self.origin.assert_called_once_with(self.api,self.release)
         self.compatible.assert_called_once_with(self.env['GITHUB_SHA'])
 
@@ -144,7 +156,7 @@ class S1Receipt(unittest.TestCase):
         proof=self.produce()
         self.assertEqual(attempts[:2], [pin.RETRY_AT,pin.RETRY_AT+75])
         self.assertGreaterEqual(min(t for t,_,_ in self.probed),pin.RETRY_AT)
-        self.assertEqual(len(proof['nonredirecting_404']),4)
+        self.assertEqual(len(proof['nonredirecting_404']),6)
         self.finish()
         self.accept(proof)
 
@@ -155,10 +167,10 @@ class S1Receipt(unittest.TestCase):
         self.api.anonymous_status.side_effect = blocked
         with self.assertRaises(ValueError):
             self.produce()
-        self.assertEqual([route for _,_,route in self.probed], ['direct','direct','api'])
+        self.assertEqual([route for _,_,route in self.probed], ['direct','direct','direct','api'])
         self.probed.clear()
         def corrupt_part(aid, size, digest, dest):
-            if aid == pin.PART:
+            if aid == pin.PARTS[1][0]:
                 raise ValueError('Retrieved asset bytes differ')
             self.download(aid,size,digest,dest)
         self.api.download.side_effect = corrupt_part
@@ -176,7 +188,7 @@ class S1Receipt(unittest.TestCase):
             self.produce()
         with patch.dict(self.release, html_url='https://github.com/example/releases/tag/other'), self.assertRaises(ValueError):
             self.produce()
-        with patch.dict(self.release, assets=[*self.rows, dict(self.rows[0],id=42,name=f'r210-{pin.RUN}-a1-s02-manifest.json')]), self.assertRaises(ValueError):
+        with patch.dict(self.release, assets=[*self.rows, dict(self.rows[0],id=42,name=f'r210-{pin.RUN}-a1-s06-manifest.json')]), self.assertRaises(ValueError):
             self.produce()
         with patch.object(self.api,'download',side_effect=ValueError('different bytes')), self.assertRaises(ValueError):
             self.produce()

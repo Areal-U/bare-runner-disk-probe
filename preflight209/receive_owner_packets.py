@@ -2,10 +2,11 @@
 
 Use authenticated GitHub captures in --inputs: run.json, publisher.json, release.json,
 assets.json (all private release-asset pages), and {id}.bin for the physical claim,
-its ticket and ACK, packet-outcome, packet sidecars and data. A successor also requires the
-original S1 claim/ticket/ACK from that same Draft. Its replacement also needs the
-consumed S1 registration’s three documents. Pin the claim ID/SHA
-from the owner's registration and the outcome ID/SHA from the original private Draft.
+its ticket and ACK, packet-outcome, packet sidecars and data. Include the claim,
+ticket and ACK for every preceding registration in that Draft. An S5 successor
+therefore needs the original S1 registration, its consumed continuation, and
+the S5 producer’s registration. Pin the current claim ID/SHA from the owner’s
+registration and the outcome ID/SHA from the original private Draft.
 Supply the same accepted parent SHA and frontier identity used by this exact slot.
 --age-identity stays with the owner. A verified tar is a private recovery copy;
 the normal canonical manifest is still required to start a continuation.
@@ -24,6 +25,8 @@ import owner
 import owner_recovery
 import recovery210 as pin
 import retry210 as spent
+import s5_recovery210 as s5
+import s5_owner210
 from receive_owner_draft import full_assets
 from receive_owner_zip import check_run
 import owner_apk as qc
@@ -74,8 +77,10 @@ def original(args, ctx, rows, run):
     cr = uploaded(rows, name, 16384, args.inputs, start=start, end=end, uploader=BOT)
     claim = document(cr, 16384)
     head = ctx['producer_sha']
-    resume = pin.SELECTOR if name == owner.claim_name(pin.SELECTOR, head=head) else None
-    replacement = resume is not None and head != spent.HEAD
+    generations = (pin, spent, s5)
+    historical = next((p for p in generations if p.HEAD == head), None)
+    resume = (None if historical is pin else pin.SELECTOR) if historical else s5.SELECTOR
+    predecessors = generations[:generations.index(historical)] if historical else generations
     account = owner.OWNER['login'], owner.OWNER['id']
     before = owner.instant('1970-01-01T00:00:00Z')
 
@@ -89,14 +94,11 @@ def original(args, ctx, rows, run):
     qc.require(all(k in claim for k in references), 'Claim does not bind this physical run, head and owner')
     fixed = owner.holder_fields(ctx['producer_sha'], genesis, ctx['run'], *(claim[k] for k in references))
     if resume:
-        qc.require(ctx['run'] != pin.RUN and ctx['producer_sha'] != pin.HEAD and ctx['ordinal'] >= 2 and
-                   genesis == pin.GENESIS and claim.get('prior_claim_sha') == pin.CLAIM_SHA,
-                   'Wrong successor or missing original S1 claim')
-        fixed.update(resume=resume, **pin.PARENT_CLAIM_FIELDS)
-        if replacement:
-            qc.require(ctx['run'] not in (pin.RUN, spent.RUN) and args.claim not in (pin.CLAIM, spent.CLAIM),
-                       'The new packet source reuses a consumed registration')
-            fixed['replaces'] = spent.PROOF
+        parent = s5 if historical is None else pin
+        qc.require(genesis == parent.GENESIS and ctx['ordinal'] > parent.ORDINAL and
+                   all(ctx['run'] != p.RUN and args.claim != p.CLAIM for p in predecessors),
+                   'The new packet source reuses a consumed registration or precedes its checkpoint')
+        fixed.update(owner.claim_lineage(resume, head))
     qc.require(name == owner.claim_name(resume, head=head) and cr[0]['id'] == args.claim and
                cr[1].read_bytes() == owner.encode(fixed), 'Claim does not bind this physical run, head and owner')
     ticket = read(owner.ticket_name(ctx['producer_sha'], resume), claim['ticket_asset_id'], claim['ticket_sha'], start)
@@ -110,8 +112,7 @@ def original(args, ctx, rows, run):
                ((ctx['ordinal'] == 1 and args.parent == args.parent_identity == genesis) or
                 (ctx['ordinal'] > 1 and genesis not in (args.parent, args.parent_identity))),
                'The supplied physical checkpoint parent differs from the selected slot')
-    if not replacement:
-        historical = spent if resume else pin
+    if historical:
         qc.require((head, ctx['run'], args.claim, cr[0]['bytes'], args.claim_sha,
                     claim['ticket_asset_id'], claim['ticket_sha'], claim['collector_ack_asset_id'], claim['collector_ack_sha']) ==
                    (historical.HEAD, historical.RUN, historical.CLAIM, historical.CLAIM_BYTES, historical.CLAIM_SHA,
@@ -119,11 +120,11 @@ def original(args, ctx, rows, run):
                    'Different physical registration for the historical packet source')
     if not resume:
         return
-    qc.require(ctx['ordinal'] != 2 or (args.parent, args.parent_identity) == (pin.SHA, pin.IDENTITY),
-               'Wrong original S1 archive or frontier for successor slot two')
+    qc.require(ctx['ordinal'] != parent.ORDINAL+1 or (args.parent, args.parent_identity) == (parent.SHA, parent.IDENTITY),
+               'Wrong original archive or frontier for the first successor slot')
 
-    for previous in ((pin, spent) if replacement else (pin,)):
-        previous_resume = pin.SELECTOR if previous is spent else None
+    for previous in predecessors:
+        previous_resume = None if previous is pin else pin.SELECTOR
         prior_name = owner.claim_name(previous_resume, head=previous.HEAD)
         ref, path = uploaded(rows, prior_name, 16384, args.inputs, start=before, end=start, uploader=BOT)
         qc.require((ref['id'], ref['bytes'], ref['sha256']) == (previous.CLAIM, previous.CLAIM_BYTES, previous.CLAIM_SHA),
@@ -134,7 +135,9 @@ def original(args, ctx, rows, run):
         prior_ack = read(f'{owner.CAMPAIGN}-ack-{nonce}.json', previous.ACK, previous.ACK_SHA, created)
         owner.validate_route(prior_ticket, prior_ack, head=previous.HEAD, genesis=pin.GENESIS,
                              created=created, now=created, resume=previous_resume)
-        if previous is spent:
+        if previous is s5:
+            holder = s5_owner210.producer_holder(prior_ticket, prior_ack)
+        elif previous is spent:
             holder = spent.consumed_holder(prior_ticket, prior_ack)
         else:
             holder = owner.holder_fields(pin.HEAD, pin.GENESIS, pin.RUN, pin.TICKET, pin.TICKET_SHA,

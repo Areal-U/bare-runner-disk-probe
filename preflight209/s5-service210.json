@@ -1,0 +1,42 @@
+{
+  "jobs": [
+    [143589101650, "Verify original private checkpoint receipt", "success"],
+    [143589463990, "Verify new generation and bind owner registration", "success"],
+    [143589960456, "slot01 / Check owner lease, retention and free storage before interval", "success"],
+    [143590244108, "slot01 / Compile APK slot 2", "success"],
+    [143590244713, "slot01 / Receive private checkpoint slot 2", "success"],
+    [143703388103, "slot01 / Certify exact private result", "success"],
+    [143703557884, "slot02 / Check owner lease, retention and free storage before interval", "success"],
+    [143704468980, "slot02 / Compile APK slot 3", "success"],
+    [143704469012, "slot02 / Receive private checkpoint slot 3", "success"],
+    [143846763990, "slot02 / Certify exact private result", "success"],
+    [143846862700, "slot03 / Check owner lease, retention and free storage before interval", "success"],
+    [143847047967, "slot03 / Compile APK slot 4", "success"],
+    [143847047988, "slot03 / Receive private checkpoint slot 4", "success"],
+    [143953259743, "slot03 / Certify exact private result", "success"],
+    [143953331528, "slot04 / Check owner lease, retention and free storage before interval", "success"],
+    [143953496036, "slot04 / Receive private checkpoint slot 5", "success"],
+    [143953496157, "slot04 / Compile APK slot 5", "success"],
+    [144049680290, "slot04 / Certify exact private result", "success"],
+    [144049738705, "slot05 / Check owner lease, retention and free storage before interval", "success"],
+    [144049886375, "slot05 / Compile APK slot 6", "failure"],
+    [144049886393, "slot05 / Receive private checkpoint slot 6", "success"],
+    [144116274130, "Check terminal certificate", "failure"]
+  ],
+  "artifacts": [
+    [15625333354, "r210-46917388059-a1-s02-descriptor", 14391, "sha256:8d7a3ab591b49253277155b0acd10e28284776061e0778095bbce5a40c80e975", "2026-12-03T15:45:45Z"],
+    [15625572842, "r210-46917388059-a1-s02-key", 2285, "sha256:ba5028ec074de13df5bb247f79659b357928bdffcc01c8f4c27f3fbeca17db83", "2026-12-03T15:44:41Z"],
+    [15640644691, "r210-46917388059-a1-s03-key", 2285, "sha256:285da8999263ef5addb51c58a6185c28335a236a927b98beb18f35d57e023515", "2026-12-03T19:14:50Z"],
+    [15641822327, "r210-46917388059-a1-s02-outcome", 1584943867, "sha256:79c1ca5007df9878ee95310ed5e5d46ea6ef03e5ac2dbe807a93a9c675c2cabb", "2026-12-03T19:03:48Z"],
+    [15642038247, "r210-46917388059-a1-s03-descriptor", 14391, "sha256:fc086fb013b10bea82a9c81aaa10845ea839593b7ef58dc9a2eb4d007e8e5ead", "2026-12-03T19:15:32Z"],
+    [15662840795, "r210-46917388059-a1-s03-outcome", 1755411613, "sha256:666fdab14b691ccc668775b18366d8714f141d6173828aba815b78602071b4f2", "2026-12-03T22:35:01Z"],
+    [15663511629, "r210-46917388059-a1-s04-key", 2285, "sha256:57f757df946752cf525a4a70c225b354e93e22fb4b2ab5e28f1e1a167ae0291e", "2026-12-03T22:46:00Z"],
+    [15663996532, "r210-46917388059-a1-s04-descriptor", 14391, "sha256:b09e0a91332c7f882cda5fc046b1c1fd92248cf8ba871fa6bde7eec9e8b8f937", "2026-12-03T22:46:54Z"],
+    [15677082062, "r210-46917388059-a1-s04-outcome", 1773631595, "sha256:6a06319f36e6873165b0fc70fe254cd657b010e448e1b192119d5ecb4124be89", "2026-12-04T02:07:47Z"],
+    [15677133689, "r210-46917388059-a1-s05-key", 2285, "sha256:fc5b34c76ddd1dfbde8700f90d790cdbb207a26750f4d93846928097f15e126e", "2026-12-04T02:19:00Z"],
+    [15678506091, "r210-46917388059-a1-s05-descriptor", 14391, "sha256:6282f3be1a4b35d0c2e24ba1bc660dedb5cb4f7a8799b3e71d54b1199b3f6d65", "2026-12-04T02:19:47Z"],
+    [15691885122, "r210-46917388059-a1-s06-descriptor", 15477, "sha256:7c1b3053023495643086bdfa8e7ce1b337ae40882b35eb4df57a208cd616e72c", "2026-12-04T06:06:51Z"],
+    [15691975758, "r210-46917388059-a1-s06-key", 2285, "sha256:3eec3a7073343717652d0ac0c54d3cc6d40d231bcfad0c522860a32213587555", "2026-12-04T06:06:14Z"],
+    [15699713292, "r210-46917388059-a1-s06-outcome", 536, "sha256:88fcad31aa13ded94fdbecb392522d2a28121400b3b84f4b128d2de03dd014ff", "2026-12-04T08:28:32Z"]
+  ]
+}

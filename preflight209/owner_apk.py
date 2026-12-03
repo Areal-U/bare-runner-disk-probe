@@ -187,6 +187,16 @@ def observe_apk(apk, sdk, observation):
     observation['labels'] = observed_labels(aapt, apk, badging)
 
 
+def check_bundled_ubo(archive):
+    with archive.open('assets/bare/ublock_origin.crx') as crx:
+        require(collector.stream_sha256(crx) == collector.UBO_SHA, 'Wrong bundled uBO')
+
+
+def check_zip_alignment(apk, sdk):
+    env = dict(os.environ, LD_LIBRARY_PATH=str(sdk / 'lib64') + os.pathsep + os.getenv('LD_LIBRARY_PATH', ''))
+    subprocess.run([str(sdk / 'zipalign'), '-c', '-P', '16', '4', str(apk)], check=True, timeout=120, env=env)
+
+
 def check_apk(apk, sdk, certificate, observation=None, stage=None):
     if observation is None:
         observation = {}
@@ -206,15 +216,13 @@ def check_apk(apk, sdk, certificate, observation=None, stage=None):
     stage('signer')
     collector.verify_signer(apk, certificate, sdk / 'lib/apksigner.jar')
     stage('zip_alignment')
-    env = dict(os.environ, LD_LIBRARY_PATH=str(sdk / 'lib64') + os.pathsep + os.getenv('LD_LIBRARY_PATH', ''))
-    subprocess.run([str(sdk / 'zipalign'), '-c', '-P', '16', '4', str(apk)], check=True, timeout=120, env=env)
+    check_zip_alignment(apk, sdk)
     stage('zip_integrity')
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
         require(len(names) == len(set(names)) and archive.testzip() is None, 'Duplicate or corrupt APK entry')
         stage('bundled_ubo')
-        with archive.open('assets/bare/ublock_origin.crx') as crx:
-            require(hashlib.file_digest(crx, 'sha256').hexdigest() == collector.UBO_SHA, 'Wrong bundled uBO')
+        check_bundled_ubo(archive)
         stage('arm64_elf')
         check_native(archive)
     return labels
@@ -399,23 +407,24 @@ def route(ticket_file, ledger, ctx, kind='apk'):
     require(source['name'] == owner.ticket_name(ctx['producer_sha'], resume) and
             source['sha256'] == hashlib.sha256(raw).hexdigest() and source['size_bytes'] == len(raw) and
             source['full_owner_readback'] is True, 'Different owner ticket bytes or registration')
-    if resume is None:
-        require((ctx['run'], ctx['producer_sha'], ctx['claim'], source['sha256']) ==
-                (prior.RUN, prior.HEAD, prior.CLAIM, prior.TICKET_SHA), 'Different cold origin or owner ticket')
+    import s5_recovery210 as s5
+    head = ctx['producer_sha']
+    owner.check_scope(resume, head, ticket, ledger)
+    historical = {prior.HEAD: (prior, None), consumed.HEAD: (consumed, prior.SELECTOR),
+                  s5.HEAD: (s5, prior.SELECTOR)}
+    if head in historical:
+        producer, original = historical[head]
+        require(encode(resume) == encode(original) and (ctx['run'], ctx['claim'], source['sha256']) ==
+                (producer.RUN, producer.CLAIM, producer.TICKET_SHA), 'Wrong historical production run, claim or ticket')
     else:
-        require(encode(resume) == encode(prior.SELECTOR) and ctx['run'] != prior.RUN and
-                ctx['producer_sha'] != prior.HEAD and ctx['claim'] != prior.CLAIM and ctx['ordinal'] >= 2 and
-                (ctx['ordinal'] != 2 or ctx['accepted_parent'] == prior.SHA) and
-                ledger.get('prior_claim_asset_id') == prior.CLAIM and ledger.get('prior_claim_sha') == prior.CLAIM_SHA,
-                'Owner route differs from the retained S1 or the new physical claim')
-    consumed.check_scope(resume, ctx['producer_sha'], ticket, ledger)
-    if ctx['producer_sha'] == consumed.HEAD:
-        require((ctx['run'], ctx['claim'], source['sha256']) ==
-                (consumed.RUN, consumed.CLAIM, consumed.TICKET_SHA),
-                'Different historical S2 run, physical claim or owner ticket')
-    elif resume:
-        require(ctx['run'] != consumed.RUN and ctx['claim'] != consumed.CLAIM,
-                'The replacement must have its own physical run and claim')
+        require(encode(resume) == encode(s5.SELECTOR) and ctx['run'] not in s5.ORIGINS and
+                ctx['claim'] not in s5.CLAIMS, 'The S5 successor must have its own physical run and claim')
+    if resume:
+        parent = s5 if resume == s5.SELECTOR else prior
+        require(ctx['ordinal'] > parent.ORDINAL and
+                (ctx['ordinal'] != parent.ORDINAL + 1 or ctx['accepted_parent'] == parent.SHA) and
+                encode(ledger.get('prior_claim_asset_id')) == encode(parent.CLAIM) and
+                ledger.get('prior_claim_sha') == parent.CLAIM_SHA, 'Wrong retained checkpoint or predecessor claim')
     dest = ticket['destinations']
     expected_terminal = {k: ctx[k] for k in ('attempt','ordinal','accepted_parent')}
     require(ledger.get('production_head') == ctx['producer_sha'] and
