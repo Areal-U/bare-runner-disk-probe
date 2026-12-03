@@ -20,6 +20,9 @@ def require(condition, message):
 
 
 def timestamp(value):
+    # Actions logs carry seven fractional digits. Python 3.10 accepts three or six.
+    value = re.sub(r"(?<=\d\d:\d\d:\d\d)\.(\d+)(?=Z$|[+-]\d\d:\d\d$)",
+                   lambda match: "." + match[1][:6].ljust(6, "0"), value)
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     require(dt.tzinfo is not None, "Missing provider timezone")
     return dt.timestamp()
